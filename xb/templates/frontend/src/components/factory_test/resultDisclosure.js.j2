@@ -1,0 +1,88 @@
+// 产测页和离线 HTML 报告共用，保持原生 DOM 实现，报告无需加载 Vue。
+const PREVIEW_LINES = 4
+let nextId = 0
+
+function formatFields(text) {
+  return text.replace(/\r\n?/g, '\n').replace(/；[ \t]*(?=[^\s；])/g, '；\n')
+}
+
+function renderText(body, { actual = '', message = '', status }) {
+  const lines = actual.replace(/\r\n?/g, '\n').split('\n')
+  const last = lines.at(-1)
+  const hasSummary = lines.length > 1 && (/^(结论|总结)[：:]/.test(last) ||
+    (status === 'passed' && /^[^；]*\d+\s*\/\s*\d+\s*轮通过/.test(last)))
+  body.replaceChildren()
+  if (hasSummary) {
+    const summary = document.createElement('strong')
+    summary.textContent = formatFields(lines.pop())
+    body.append(summary, '\n')
+  }
+  body.append(formatFields(lines.join('\n')))
+  if (message && message !== actual) body.append(actual ? '\n' : '', formatFields(message))
+}
+
+export function mountResult(container, initial) {
+  const layout = document.createElement('div')
+  const clip = document.createElement('div')
+  const body = document.createElement('div')
+  const toggle = document.createElement('button')
+  layout.className = 'result-disclosure'
+  clip.className = 'result-clip'
+  clip.id = `result-evidence-${++nextId}`
+  body.className = 'result-body'
+  toggle.type = 'button'
+  toggle.className = 'result-toggle'
+  toggle.setAttribute('aria-controls', clip.id)
+  toggle.hidden = true
+  clip.append(body)
+  layout.append(clip, toggle)
+  container.replaceChildren(layout)
+
+  let expanded = false
+  let name = ''
+  function measure() {
+    // 测未裁剪的内层，计算实际折行后的高度，随列宽、字体和缩放更新。
+    const limit = parseFloat(getComputedStyle(body).lineHeight) * PREVIEW_LINES
+    const overflows = body.getBoundingClientRect().height > limit + 0.5
+    if (!overflows) expanded = false
+    clip.style.maxHeight = overflows && !expanded ? `${limit}px` : ''
+    toggle.hidden = !overflows
+    toggle.setAttribute('aria-expanded', String(expanded))
+    toggle.textContent = expanded ? '收起结果' : '展开完整结果'
+    toggle.setAttribute('aria-label', `${toggle.textContent}：${name}`)
+  }
+  toggle.onclick = () => { expanded = !expanded; measure() }
+  const observer = new ResizeObserver(measure)
+  observer.observe(body)
+  function update(value) {
+    name = value.name || '测试项'
+    renderText(body, value)
+    measure()
+  }
+  update(initial)
+  return { update, destroy: () => observer.disconnect() }
+}
+
+function textWithBreaks(element) {
+  if (!element) return ''
+  const copy = element.cloneNode(true)
+  copy.querySelectorAll('br').forEach(br => br.replaceWith('\n'))
+  return copy.textContent
+}
+
+export function enhanceReport() {
+  for (const row of document.querySelectorAll('tbody tr')) {
+    const cell = row.cells[5]
+    if (row.cells.length !== 7 || cell.querySelector('.result-disclosure')) continue
+    const note = cell.querySelector('[data-note]')
+    // 旧模板只有一个 span，内部用 <br> 表示换行。
+    const actual = cell.querySelector('[data-actual]') || (!note && cell.querySelector('span'))
+    if (actual || note) mountResult(cell, {
+      name: row.cells[1].textContent, status: row.className,
+      actual: textWithBreaks(actual), message: textWithBreaks(note),
+    })
+  }
+  for (const li of document.querySelectorAll('.failed-summary li')) {
+    if (!li.querySelector('.result-disclosure')) mountResult(li, { actual: textWithBreaks(li), name: '失败原因' })
+  }
+}

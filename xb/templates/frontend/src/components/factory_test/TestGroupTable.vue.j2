@@ -1,5 +1,7 @@
 <script setup>
 /** 分组测试项表格：展示一组测试项的执行状态 */
+import ResultCell from './ResultCell.vue'
+
 const props = defineProps({
   group: { type: Object, required: true },
 })
@@ -53,8 +55,8 @@ function onToggleStandalone(item) {
             </label>
           </td>
           <td class="col-result">
-            <span v-if="item.actual_value" class="actual">{{ item.actual_value }}</span>
-            {{ item.result_message }}
+            <ResultCell v-if="item.actual_value || item.result_message" :name="item.name" :status="item.status"
+              :actual="item.actual_value" :message="item.result_message" />
           </td>
           <td class="col-duration">{{ item.duration ? `${item.duration}s` : '' }}</td>
         </tr>
@@ -129,12 +131,6 @@ function onToggleStandalone(item) {
 .col-std { white-space: normal; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; }
 .col-duration { width: 70px; color: var(--muted); }
 .col-result { color: var(--text); overflow-wrap: anywhere; }
-
-.actual {
-  font-family: var(--mono);
-  font-weight: 700;
-  margin-right: 6px;
-}
 
 tr.st-running td { background: var(--blue-soft); }
 tr.st-passed td { background: var(--green-soft); }

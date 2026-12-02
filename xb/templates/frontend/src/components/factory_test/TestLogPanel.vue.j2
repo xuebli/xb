@@ -115,6 +115,7 @@ watch(
 
 .log-body {
   flex: 1;
+  min-width: 0;
   overflow-y: auto;
   max-height: 320px;
   padding: 10px 14px;
@@ -125,9 +126,12 @@ watch(
 }
 
 .log-line {
-  padding: 1px 4px;
+  padding: 2px 4px;
   border-left: 3px solid transparent;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
+.log-line + .log-line { margin-top: 2px; }
 
 .log-line-failed {
   color: #b42318;

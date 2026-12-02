@@ -248,7 +248,7 @@ onBeforeUnmount(() => {
 
     <div class="content-grid">
       <div class="groups-col">
-        <TestGroupTable v-for="g in groups" :key="g.title" :group="g" @toggle-standalone="toggleStandalone" />
+        <TestGroupTable v-for="g in groups" :key="`${session?.session_id || 'preview'}:${g.title}`" :group="g" @toggle-standalone="toggleStandalone" />
       </div>
       <TestLogPanel :logs="session?.logs || []" />
     </div>

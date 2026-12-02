@@ -1,0 +1,14 @@
+<script setup>
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { mountResult } from './resultDisclosure.js'
+import './resultDisclosure.css'
+
+const props = defineProps({ name: String, status: String, actual: String, message: String })
+const container = ref(null)
+let view
+onMounted(() => { view = mountResult(container.value, props) })
+watch(() => [props.actual, props.message, props.status, props.name], () => view?.update(props))
+onBeforeUnmount(() => view?.destroy())
+</script>
+
+<template><div ref="container"></div></template>

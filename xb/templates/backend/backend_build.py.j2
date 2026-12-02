@@ -1,3 +1,6 @@
+[% if enable_csv_test %]
+import os
+[% endif %]
 import sys
 from pathlib import Path
 
@@ -12,6 +15,9 @@ for _stream in (sys.stdout, sys.stderr):
 
 project_root = Path(__file__).parent.parent
 dist_dir = project_root / "dist"
+[% if enable_csv_test %]
+result_view = project_root / "frontend" / "src" / "components" / "factory_test"
+[% endif %]
 
 # 若后续新增 --add-data 打包业务资源，源/目标分隔符必须用 os.pathsep
 #（Windows 为 ;，POSIX 为 :），不要硬编码 ":"，否则 Windows 打包直接失败。
@@ -47,6 +53,7 @@ PyInstaller.__main__.run(
 [% if enable_csv_test %]
         "--hidden-import=schemas.factory_test",
         "--collect-submodules=services.factory_test",
+        *(f"--add-data={result_view / name}{os.pathsep}result-view" for name in ("resultDisclosure.css", "resultDisclosure.js")),
         "--hidden-import=api.factory_test",
 [% endif %]
         "--hidden-import=uvicorn.lifespan",

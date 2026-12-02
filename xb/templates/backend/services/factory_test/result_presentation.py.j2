@@ -1,0 +1,38 @@
+"""产测证据的展示格式。保留原始测量值；报告与 Vue 结果栏共用前端资源。"""
+import re
+from functools import lru_cache
+
+from managers import path_manager
+
+
+_FIELD = re.compile(r"；[ \t]*(?=[^\s；])")
+_COMMAND = re.compile(r"^(?:\[\d{2}:\d{2}:\d{2}\] )?指令: \S+ -> ")
+
+
+def format_log_text(text: str) -> str:
+    """按字段分行；再次格式化已归档的日志，不会重复插入换行。"""
+    out = []
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if _FIELD.search(line):
+            prefix = _COMMAND.match(line)
+            if prefix:
+                out.append(prefix[0].rstrip())
+                line = line[prefix.end():]
+            line = _FIELD.sub("；\n  ", line)
+        out.append(line)
+    return "\n".join(out)
+
+
+@lru_cache(maxsize=1)
+def _assets() -> tuple[str, str]:
+    css, js = (path_manager.get_result_view_asset(name).read_text(encoding="utf-8")
+               for name in ("resultDisclosure.css", "resultDisclosure.js"))
+    return f"<style>{css}</style>", f'<script type="module" id="result-disclosure-script">{js}\nenhanceReport()</script>'
+
+
+def present_report(document: str) -> str:
+    if ('id="result-disclosure-script"' in document or '<th>测试结果</th>' not in document
+            or '</head>' not in document or '</body>' not in document):
+        return document
+    style, script = _assets()
+    return document.replace('</head>', style + '\n</head>', 1).replace('</body>', script + '\n</body>', 1)

@@ -282,6 +282,7 @@ class TemplateEngine:
                 "definition",
                 "report",
                 "result_compare",
+                "result_presentation",
                 "runner",
                 "test_control",
                 "test_data",
@@ -441,14 +442,17 @@ class TemplateEngine:
                 context,
             )
             for name in (
-                "CsvEditor",
-                "ManualConfirmBanner",
-                "TestGroupTable",
-                "TestLogPanel",
+                "CsvEditor.vue",
+                "ManualConfirmBanner.vue",
+                "TestGroupTable.vue",
+                "TestLogPanel.vue",
+                "ResultCell.vue",
+                "resultDisclosure.js",
+                "resultDisclosure.css",
             ):
                 self._render_template(
-                    f"frontend/src/components/factory_test/{name}.vue.j2",
-                    factory_components_dir / f"{name}.vue",
+                    f"frontend/src/components/factory_test/{name}.j2",
+                    factory_components_dir / name,
                     context,
                 )
 

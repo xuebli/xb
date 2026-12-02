@@ -20,6 +20,7 @@ from .command_executor import CommandRegistry
 from .definition import TestDefinition
 from .report import report_service
 from .result_compare import ResultComparator, get_overall_status
+from .result_presentation import format_log_text
 
 logger = get_logger(__name__)
 
@@ -95,6 +96,7 @@ class TestRunner:
         return datetime.now().strftime("%H:%M:%S")
 
     def _log(self, logs: list[str], msg: str) -> None:
+        msg = format_log_text(msg)
         logs.append(f"[{self._ts()}] {msg}")
         logger.info(msg)
 

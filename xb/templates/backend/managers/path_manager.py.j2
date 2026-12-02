@@ -122,6 +122,14 @@ class PathManager:
 
     def get_frontend_path(self) -> pathlib.Path:
         return self.frontend_dir
+[% if enable_csv_test %]
+
+    def get_result_view_asset(self, filename: str) -> Path:
+        """报告的样式和脚本：开发态复用 Vue 源文件，打包后从 server 内部读取。"""
+        if self.is_packaged:
+            return Path(sys._MEIPASS) / "result-view" / filename
+        return Path(__file__).resolve().parents[2] / "frontend/src/components/factory_test" / filename
+[% endif %]
 
     def load_config(self, config_file: str = "global_config.yaml") -> dict:
         if config_file in self._config_cache:

@@ -953,7 +953,7 @@ def test_csv_test_assets(tmp_path):
     """--csv-test 生成 CSV 测试引擎全套：后端引擎 + 前端页面 + demo CSV + 文档。"""
     target = _render(tmp_path, False, False, enable_csv_test=True)
 
-    # 后端：引擎十件（含看板聚合） + schemas + api
+    # 后端：引擎、看板和报告展示 + schemas + api
     for rel in (
         "backend/schemas/factory_test.py",
         "backend/services/__init__.py",
@@ -964,6 +964,7 @@ def test_csv_test_assets(tmp_path):
         "backend/services/factory_test/definition.py",
         "backend/services/factory_test/report.py",
         "backend/services/factory_test/result_compare.py",
+        "backend/services/factory_test/result_presentation.py",
         "backend/services/factory_test/runner.py",
         "backend/services/factory_test/test_control.py",
         "backend/services/factory_test/test_data.py",
@@ -985,6 +986,7 @@ def test_csv_test_assets(tmp_path):
     assert "factory_test_router" in main_py
     build_py = (target / "backend" / "backend_build.py").read_text(encoding="utf-8")
     assert "services.factory_test" in build_py and "schemas.factory_test" in build_py
+    assert "--add-data" in build_py and "result-view" in build_py
 
     # 引擎不绑硬件：无 pyserial、无烧录/飞书残留
     runner = (target / "backend" / "services" / "factory_test" / "runner.py").read_text(
@@ -1017,6 +1019,9 @@ def test_csv_test_assets(tmp_path):
         "frontend/src/components/factory_test/ManualConfirmBanner.vue",
         "frontend/src/components/factory_test/TestGroupTable.vue",
         "frontend/src/components/factory_test/TestLogPanel.vue",
+        "frontend/src/components/factory_test/ResultCell.vue",
+        "frontend/src/components/factory_test/resultDisclosure.js",
+        "frontend/src/components/factory_test/resultDisclosure.css",
     ):
         assert (target / rel).exists(), f"缺少文件 {rel}"
     api_js = (target / "frontend" / "src" / "services" / "factoryTestApi.js").read_text(
@@ -1118,7 +1123,7 @@ def test_factory_polling_is_serial_and_cancelable(tmp_path):
     assert "getCurrentSession: (options = {})" in api
 
 
-def test_history_report_preview_is_sandboxed(tmp_path):
+def test_history_report_preview_is_sandboxed(tmp_path, monkeypatch):
     target = _render(tmp_path, False, False, enable_csv_test=True)
     # 报告预览在看板页的查看器里（TestDataViewer 已并入 DashboardView）
     viewer = (target / "frontend" / "src" / "views" / "DashboardView.vue").read_text(
@@ -1133,6 +1138,32 @@ def test_history_report_preview_is_sandboxed(tmp_path):
     )
     assert "Content-Security-Policy" in report
     assert "default-src 'none'" in report
+
+    # 用生成的模块增强旧格式，而非测试源码字符串：证据及已有 CSP 保留，资源只内嵌一次。
+    assets = target / "frontend/src/components/factory_test"
+    managers = ModuleType("managers")
+    managers.path_manager = SimpleNamespace(get_result_view_asset=lambda name: assets / name)
+    monkeypatch.setitem(sys.modules, "managers", managers)
+    presentation = runpy.run_path(
+        str(target / "backend/services/factory_test/result_presentation.py")
+    )
+    legacy = (
+        '<html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'">'
+        "</head><body><table><tr><th>测试结果</th></tr><tr>"
+        "<td>FAILED<br><span>读回值 &lt; 期望值<br>末行证据</span></td></tr></table></body></html>"
+    )
+    present = presentation["present_report"]
+    shown = present(legacy)
+    assert (assets / "resultDisclosure.js").read_text(encoding="utf-8") in shown
+    assert (assets / "resultDisclosure.css").read_text(encoding="utf-8") in shown
+    assert "读回值 &lt; 期望值<br>末行证据" in shown and "default-src 'none'" in shown
+    assert present(shown) == shown
+
+    format_log = presentation["format_log_text"]
+    entry = "[12:00:00] 指令: example -> 通道一；完整读回\r\n通道二；末行证据"
+    formatted = format_log(entry)
+    assert formatted == "[12:00:00] 指令: example ->\n通道一；\n  完整读回\n通道二；\n  末行证据"
+    assert format_log(formatted) == formatted
 
 
 def test_csv_overall_status_fails_closed(tmp_path):
@@ -1178,6 +1209,8 @@ def test_csv_test_assets_absent_by_default(tmp_path):
     assert not (target / "configs" / "test_plan.csv").exists()
     assert not (target / "frontend" / "src" / "views" / "FactoryTestView.vue").exists()
     assert not (target / "frontend" / "src" / "services" / "factoryTestApi.js").exists()
+    assert not (target / "frontend/src/components/factory_test").exists()
+    assert "result-view" not in (target / "backend/backend_build.py").read_text(encoding="utf-8")
     assert not (target / "docs" / "csv测试引擎说明.md").exists()
     main_py = (target / "backend" / "main.py").read_text(encoding="utf-8")
     assert "factory_test" not in main_py

@@ -312,7 +312,7 @@ onBeforeUnmount(() => {
 
 .logview-row {
   display: grid;
-  grid-template-columns: auto auto minmax(90px, auto) 1fr;
+  grid-template-columns: auto auto minmax(90px, auto) minmax(0, 1fr);
   gap: 10px;
   align-items: baseline;
   padding: 3px 0;
@@ -347,6 +347,6 @@ onBeforeUnmount(() => {
   font: inherit;
   color: var(--text);
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 </style>

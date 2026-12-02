@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from managers import path_manager
 from schemas.factory_test import TestDataDetail, TestDataFile, TestDataSession
+from .result_presentation import format_log_text, present_report
 
 
 class TestDataService:
@@ -53,8 +54,8 @@ class TestDataService:
             report_file=report_file.name if report_file else "",
             log_file=log_file.name if log_file else "",
             files=files,
-            report_html=self._read_text(session_dir / report_file.name) if report_file else "",
-            log_text=self._read_text(session_dir / log_file.name) if log_file else "",
+            report_html=present_report(self._read_text(session_dir / report_file.name)) if report_file else "",
+            log_text=format_log_text(self._read_text(session_dir / log_file.name)) if log_file else "",
         )
 
     def list_records(self, start: str = "", end: str = "", sn: str = "",

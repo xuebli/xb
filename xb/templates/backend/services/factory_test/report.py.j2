@@ -6,10 +6,11 @@ from pathlib import Path
 
 from managers import get_logger, path_manager
 from schemas.factory_test import TestItem, TestSession
+from .result_presentation import format_log_text, present_report
 
 logger = get_logger(__name__)
 
-BOARD_NAME = "[[ display_name ]]"
+BOARD_NAME = [[ display_name | tojson ]]
 REPORT_CSS = """
         body { font-family: Arial, 'Microsoft YaHei', sans-serif; margin: 20px; min-height: 100vh; font-size: 14px; color: #222; }
         .header { background-color: #f5f5f5; padding: 20px; border-radius: 5px; position: relative; overflow: hidden; text-align: center; }
@@ -106,17 +107,17 @@ class ReportService:
         report_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         sn = html.escape(session.sn or "(未输入)")
 
-        return f"""<!DOCTYPE html>
+        document = f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
-    <title>{BOARD_NAME}测试报告 - {sn}</title>
+    <title>{html.escape(BOARD_NAME)}测试报告 - {sn}</title>
     <style>{REPORT_CSS}</style>
 </head>
 <body>
     <div class="stamp {stamp_class}"><div class="stamp-text"><div class="stamp-main">{status_text}</div><div class="stamp-sub">整体测试结果</div></div></div>
-    <div class="header"><h1>{BOARD_NAME}测试报告</h1><p style="font-size: 1.4em; font-weight: bold; margin-top: 10px;">PCBA SN号: {sn}</p><p>测试时间: {html.escape(test_time)}</p></div>
+    <div class="header"><h1>{html.escape(BOARD_NAME)}测试报告</h1><p style="font-size: 1.4em; font-weight: bold; margin-top: 10px;">PCBA SN号: {sn}</p><p>测试时间: {html.escape(test_time)}</p></div>
     <div class="summary">
         <h2>测试概览</h2>
         <div class="summary-stats">
@@ -132,7 +133,7 @@ class ReportService:
     {failed_summary}
     <h2>详细测试结果</h2>
     <table><thead><tr><th>序号</th><th>测试项</th><th>状态</th><th>耗时</th><th>测试方式</th><th>测试结果</th><th>测试标准</th></tr></thead><tbody>{rows}</tbody></table>
-    <div class="footer">报告生成时间: {report_time}<br>{BOARD_NAME}生产测试平台</div>
+    <div class="footer">报告生成时间: {report_time}<br>{html.escape(BOARD_NAME)}生产测试平台</div>
     <script>
     function toggleFilterFailed() {{
         var btn = document.getElementById('filter-failed');
@@ -149,6 +150,7 @@ class ReportService:
     </script>
 </body>
 </html>"""
+        return present_report(document)
 
     def _render_failed_summary(self, items: list[TestItem]) -> str:
         failed_items = [item for item in items if item.status == "failed"]
@@ -169,10 +171,10 @@ class ReportService:
         is_manual = not item.command_key or item.command_key.startswith("manual_confirm")
         test_method = "人工判断" if is_manual else "自动判断"
         result_text = "PASSED" if passed else "FAILED" if failed else "SKIPPED"
-        detail = item.actual_value or item.result_message or "-"
-        if detail and detail != result_text:
-            detail_html = html.escape(detail).replace("\n", "<br>")
-            result_text += f'<br><span style="color: #666; font-size: 0.9em;">{detail_html}</span>'
+        if item.actual_value:
+            result_text += f'<br><span data-actual>{html.escape(item.actual_value)}</span>'
+        if item.result_message and item.result_message != item.actual_value:
+            result_text += f'<br><span data-note>{html.escape(item.result_message)}</span>'
         standard = item.pass_standard or ("无，人工判定" if is_manual else "执行成功")
         standard_html = html.escape(standard).replace("|", "<br>")
         return (f'<tr class="{row_class}"><td>{index}</td><td>{html.escape(item.name)}</td>'
@@ -195,7 +197,7 @@ class ReportService:
             "=" * 80,
             "",
         ]
-        return "\n".join(header + session.logs) + "\n"
+        return "\n".join(header + [format_log_text(entry) for entry in session.logs]) + "\n"
 
     @staticmethod
     def _parse_session_time(session_id: str) -> str:

@@ -301,6 +301,10 @@ def test_factory_push_channels_run_independently(project, monkeypatch):
         stub.__path__ = []
         stub.__dict__.update(attrs)
         monkeypatch.setitem(sys.modules, name, stub)
+    load(
+        "services.factory_test.result_presentation",
+        "backend/services/factory_test/result_presentation.py",
+    )
     module = load("services.factory_test.runner", "backend/services/factory_test/runner.py")
     definition = Mock()
     definition.get_plan.return_value = types.SimpleNamespace(items=[], source="test")
