@@ -216,12 +216,10 @@ class TemplateEngine:
             )
 
         if context["enable_feishu_notify"]:
-            # 飞书群通知：通用通知服务（webhook / 自建应用双模式）
-            self._render_template(
-                "backend/services/feishu_notify.py.j2",
-                services_dir / "feishu_notify.py",
-                context,
-            )
+            for name in ("feishu_notify", "feishu_report_card"):
+                self._render_template(
+                    f"backend/services/{name}.py.j2", services_dir / f"{name}.py", context
+                )
         if context["enable_feishu_notify"] or context["enable_feishu_bitable"]:
             # 飞书自测接口（群通知/多维表格共用一个面板）
             self._render_template(

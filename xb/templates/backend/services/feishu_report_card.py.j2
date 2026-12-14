@@ -1,0 +1,57 @@
+"""飞书产测结果卡片：按本轮执行顺序列出每项结果，长明细按整行分页。"""
+
+_PROJECT_NAME = [[ display_name | tojson ]]
+_STATUS = {
+    "passed": ("✅", "通过"), "failed": ("❌", "失败"), "skipped": ("⏭", "跳过"),
+    "pending": ("⏳", "待测"), "running": ("▶", "测试中"),
+}
+# 自建应用会把卡片再编码成 JSON 字符串；为双层转义和每页卡头留出空间。
+_PAGE_CHARS = 2048
+
+
+def _plain(text: str) -> dict:
+    return {"tag": "plain_text", "content": text}
+
+
+def _brief(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _item_line(index: int, item) -> str:
+    icon, status = _STATUS.get(item.status, ("❔", "未知状态"))
+    detail = _brief(item.result_message, 80) or _brief(item.actual_value, 80)
+    result = f"{status}：{detail}" if detail and detail != status else status
+    return f"{index}. {icon} {_brief(item.name, 64)}｜{result}｜{item.duration:g}s"
+
+
+def build_test_report_cards(session) -> list[dict]:
+    summary = session.summary
+    title, color = {
+        "passed": ("✅ 测试通过", "green"), "failed": ("❌ 测试失败", "red"),
+    }.get(session.status, ("⏹ 测试中断", "grey"))
+    overview = {"tag": "div", "fields": [
+        {"is_short": True, "text": _plain(f"SN：{_brief(session.sn, 64) or '(未输入)'}")},
+        {"is_short": True, "text": _plain(f"耗时：{session.total_duration:g} 秒")},
+        {"is_short": False, "text": _plain(f"共 {summary.total} 项 · 通过 {summary.passed} · 失败 {summary.failed} · 跳过 {summary.skipped}")},
+        {"is_short": False, "text": _plain(f"会话：{_brief(session.session_id, 96)}")},
+    ]}
+
+    pages = []
+    text = ""
+    for index, item in enumerate(session.items, 1):
+        line = _item_line(index, item)
+        if text and len(text) + 1 + len(line) > _PAGE_CHARS:
+            pages.append(text)
+            text = ""
+        text = f"{text}\n{line}" if text else line
+    pages.append(text or "本轮没有测试项。")
+
+    cards = []
+    for page, text in enumerate(pages, 1):
+        suffix = f" · {page}/{len(pages)}" if len(pages) > 1 else ""
+        cards.append({
+            "header": {"title": _plain(f"{title} · {_brief(_PROJECT_NAME, 64)}{suffix}"), "template": color},
+            "elements": [overview, {"tag": "hr"}, {"tag": "div", "text": _plain(text)}],
+        })
+    return cards

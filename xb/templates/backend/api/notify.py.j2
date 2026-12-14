@@ -46,7 +46,7 @@ def test_notify(payload: dict | None = None):
     # 默认文案可编辑：前端可传自定义 text
     text = str(payload.get("text") or "").strip() or "这是一条测试消息，说明通知配置已生效。"
     ok = feishu_notifier.notify_card({
-        "header": {"title": {"tag": "plain_text", "content": "🔔 [[ display_name ]] 通知通道测试"}, "template": "green"},
+        "header": {"title": {"tag": "plain_text", "content": [[ ("🔔 " ~ display_name ~ " 通知通道测试") | tojson ]]}, "template": "green"},
         "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": text}}],
     })
     if not ok:

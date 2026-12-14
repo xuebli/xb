@@ -67,7 +67,11 @@
 
 ### 飞书群通知（--feishu-notify，两种方式选一）
 
-**方式 A · 群机器人 webhook（最简单，只发文字）**
+[% if enable_csv_test %]
+开测时勾选「飞书通知」，群里即可按执行顺序查看本轮每项的结果和耗时。长明细会自动分页。
+
+[% endif %]
+**方式 A · 群机器人 webhook（文字和卡片）**
 
 1. 目标群 → 群设置 → 机器人 → **添加自定义机器人** → 复制 webhook 地址
    ![webhook](docs/images/setup-08-webhook.png)

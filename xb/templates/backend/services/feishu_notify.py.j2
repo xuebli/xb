@@ -4,7 +4,7 @@
   能发文字、卡片和**文件**（报告/日志附件）。
   前提：应用开通机器人能力 + im:message / im:resource 权限，机器人已拉进群。
 - **群机器人 webhook 模式**（feishu.notify_webhook）：
-  群里「添加自定义机器人」拿到的 webhook，只能发文字（可选加签密钥）。
+  群里「添加自定义机器人」拿到的 webhook，支持文字和卡片。
   文件退化为文件名列表文字。
 
 优先级：填了 webhook 用 webhook（最简单），否则用自建应用；都没填 = 静默关闭。
@@ -205,36 +205,21 @@ feishu_notifier = FeishuNotifier()
 
 
 def notify_test_report(session) -> bool:
-    """CSV 测试引擎归档后的群通知：结果卡片 + 报告/日志附件（仅 app 模式带附件）。
-
-    通用实现：卡片只含引擎通用字段（SN/结果/统计/耗时/会话ID），
-    业务字段（板型/测试员等）各项目自行扩展或改写本函数。
-    """
-    if feishu_notifier.mode == "none":
+    """按页发送本轮的汇总及逐项结果；自建应用随后发送 HTML 报告和日志。"""
+    mode = feishu_notifier.mode
+    if mode == "none":
         return False
-    summary = session.summary
-    status_text, color = {
-        "passed": ("✅ 测试通过", "green"),
-        "failed": ("❌ 测试失败", "red"),
-    }.get(session.status, ("⏹ 测试中断", "grey"))
-    card = {
-        "header": {
-            "title": {"tag": "plain_text", "content": f"{status_text} · [[ display_name ]]"},
-            "template": color,
-        },
-        "elements": [
-            {"tag": "div", "fields": [
-                {"is_short": True, "text": {"tag": "lark_md", "content": f"**SN** {session.sn or '(未输入)'}"}},
-                {"is_short": True, "text": {"tag": "lark_md", "content": f"**耗时** {session.total_duration}s"}},
-                {"is_short": True, "text": {"tag": "lark_md", "content": f"✅ {summary.passed}　❌ {summary.failed}　⏭ {summary.skipped}"}},
-                {"is_short": True, "text": {"tag": "lark_md", "content": f"**会话** {session.session_id}"}},
-            ]},
-        ],
-    }
-    feishu_notifier.notify_card(card)
-    if feishu_notifier.mode == "app":
-        # 附件静默跟随卡片，不单独发文字消息
+    from .feishu_report_card import build_test_report_cards
+
+    cards = build_test_report_cards(session)
+    ok = True
+    for page, card in enumerate(cards, 1):
+        if not feishu_notifier.notify_card(card):
+            logger.warning(f"飞书产测明细发送失败：{session.session_id}，第 {page}/{len(cards)} 页")
+            ok = False
+    if mode == "app":
         reports_dir = path_manager.get_report_path(session.session_id)
         files = [reports_dir / f"{session.session_id}.html", reports_dir / f"{session.session_id}.log"]
-        return feishu_notifier.notify_files("", files)
-    return True
+        if not feishu_notifier.notify_files("", files):
+            ok = False
+    return ok

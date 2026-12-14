@@ -96,7 +96,7 @@ FEATURE_REGISTRY: dict[str, FeatureSpec] = {
     "feishu-notify": FeatureSpec(
         name="feishu-notify",
         flag="enable_feishu_notify",
-        description="飞书群通知（webhook 发文字 / 自建应用发文件附件）",
+        description="飞书群通知（webhook 支持文字和卡片 / 自建应用还可发文件附件）",
         needs_uv_sync=True,
         health_endpoint="/api/notify/test",
     ),

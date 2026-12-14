@@ -91,7 +91,7 @@ class ConfigForm:
                     "label": "飞书群通知",
                     "type": "toggle",
                     "checked": bool(cli.get("feishu_notify")),
-                    "hint": "webhook 只发文字 / 自建应用可发文件附件",
+                    "hint": "webhook 支持文字和卡片 / 自建应用还可发文件附件",
                 },
                 {
                     "key": "feishu_bitable",

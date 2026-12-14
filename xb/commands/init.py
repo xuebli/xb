@@ -322,8 +322,8 @@ class XbGroup(click.Group):
     is_flag=True,
     default=False,
     help=(
-        "启用飞书群通知：群机器人 webhook（只发文字）或自建应用+群聊ID（可发文件附件），"
-        "产测完成自动推送报告/日志；通用通知服务，业务代码可直接调用"
+        "启用飞书群通知：群机器人 webhook（文字和卡片）或自建应用+群聊ID（可发文件附件）。"
+        "搭配 --csv-test 可按测试项推送结果"
     ),
 )
 @click.option(
