@@ -1,0 +1,167 @@
+"""配置列表迁移：安装前和新版本首次启动使用相同的合并规则。"""
+import copy
+import os
+import re
+import shutil
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import yaml
+
+from managers import secret_obfuscator
+from managers.yaml_comments import dump_yaml_with_labels, parse_yaml_labels
+
+
+def _target(doc, key, *, create):
+    """仅追加时补齐缺失的路径；已有的非列表值不能被静默覆盖。"""
+    parts = key.split('.')
+    for part in parts[:-1]:
+        if part not in doc:
+            if not create:
+                return None
+            doc[part] = {}
+        doc = doc[part]
+        if not isinstance(doc, dict):
+            raise ValueError(f'列表路径 {key} 的父节点不是字典')
+    if create and parts[-1] not in doc:
+        doc[parts[-1]] = []
+    if parts[-1] in doc and not isinstance(doc[parts[-1]], list):
+        raise ValueError(f'配置项 {key} 不是列表')
+    return doc.get(parts[-1])
+
+
+def same_value(a, b):
+    # Python 默认把 True 和 1 视作相等；配置匹配必须同时核对类型。
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(same_value(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(same_value(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def _matches(row, match):
+    return isinstance(row, dict) and all(k in row and same_value(row[k], v) for k, v in match.items())
+
+
+def _append(doc, key, entry):
+    value, field = entry.get('value'), entry.get('unique_by')
+    if value is None:
+        raise ValueError(f'{key} 追加项必须提供 value')
+    rows = _target(doc, key, create=True)
+    if field is not None:
+        if not isinstance(field, str) or not field.strip() or not isinstance(value, dict) or value.get(field) is None:
+            raise ValueError(f'{key} 追加项缺少有效的 unique_by 字段')
+        if any(_matches(row, {field: value[field]}) for row in rows):
+            return False
+    elif any(same_value(row, value) for row in rows):
+        return False
+    rows.append(copy.deepcopy(value))
+    return True
+
+
+def _remove(doc, key, entry, labels):
+    match = entry.get('match')
+    if not isinstance(match, dict) or not match or any(not isinstance(k, str) or not k.strip() for k in match):
+        raise ValueError(f'{key} 移除项必须指定非空的 match 字段，不能按下标删除')
+    rows = _target(doc, key, create=False)
+    if not rows:
+        return False
+    kept = [i for i, row in enumerate(rows) if not _matches(row, match)]
+    if len(kept) == len(rows):
+        return False
+    # 删除后行号变化，保留项的注释也要一起移动。
+    positions = {old: new for new, old in enumerate(kept)}
+    prefix = re.compile(re.escape(key) + r'\[(\d+)\]')
+    moved = {}
+    for path in list(labels):
+        hit = prefix.match(path)
+        if hit:
+            label = labels.pop(path)
+            index = positions.get(int(hit[1]))
+            if index is not None:
+                moved[f'{key}[{index}]{path[hit.end():]}'] = label
+    labels.update(moved)
+    rows[:] = [rows[i] for i in kept]
+    return True
+
+
+def merge_list_items(doc, change, labels=None):
+    """同一条目内先追加再移除，keep_items 保护整个目标和相关父子路径。"""
+    protected = change.get('keep_items') or []
+    labels = {} if labels is None else labels
+    changed = set()
+    for op in ('append_items', 'remove_items'):
+        entries = change.get(op, [])
+        if not isinstance(entries, list):
+            raise ValueError(f'{op} 必须是数组')
+        for entry in entries:
+            key = entry.get('key') if isinstance(entry, dict) else None
+            if not isinstance(key, str) or not all(part.strip() for part in key.split('.')):
+                raise ValueError(f'{op} 缺少有效的列表键')
+            if any(key == p or key.startswith(p + '.') or p.startswith(key + '.') for p in protected):
+                continue
+            modified = _append(doc, key, entry) if op == 'append_items' else _remove(doc, key, entry, labels)
+            if modified:
+                changed.add(key)
+    return changed
+
+
+@contextmanager
+def atomic_target(path):
+    """先关闭临时文件再替换，兼容 Windows；失败时原文件仍然可用。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temp = Path(stream.name)
+    try:
+        yield temp
+        if path.is_file():
+            shutil.copymode(path, temp)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def save_merged_yaml(path, data, labels):
+    with atomic_target(path) as temp:
+        dump_yaml_with_labels(data, labels, temp)
+        if path.is_file():
+            backup = path.with_suffix(path.suffix + '.bak')
+            with atomic_target(backup) as copy_path:
+                shutil.copy2(path, copy_path)
+
+
+def sync_list_files(paths, changes):
+    """启动只补列表变更。先按版本顺序计算净变化，同一文件最多备份、写入一次。"""
+    grouped = {}
+    for change in changes:
+        if change.get('action', 'merge') != 'merge':
+            continue
+        if not (change.get('append_items') or change.get('remove_items')):
+            continue
+        name = change.get('filename', '')
+        if not re.fullmatch(r'[A-Za-z0-9._-]+\.ya?ml', name, re.IGNORECASE):
+            raise ValueError('列表迁移仅支持配置目录内的 YAML 文件')
+        grouped.setdefault(name, []).append(change)
+
+    applied = []
+    for name, entries in grouped.items():
+        path = paths.get_config_path(name)
+        if path.is_symlink() or path.resolve().parent != paths.get_config_dir().resolve():
+            raise ValueError(f'配置文件路径无效：{name}')
+        original = yaml.safe_load(path.read_text(encoding='utf-8'))
+        if not isinstance(original, dict):
+            raise ValueError(f'{name} 顶层必须是字典')
+        doc = copy.deepcopy(original)
+        labels = parse_yaml_labels(path)
+        keys = set()
+        for change in entries:
+            keys.update(merge_list_items(doc, change, labels))
+        if not same_value(doc, original):
+            doc, _ = secret_obfuscator.obfuscate_plain_secrets(doc)
+            save_merged_yaml(path, doc, labels)
+            paths.reload_config(name)
+            applied.extend(f'{name}:{key}' for key in sorted(keys))
+    return applied

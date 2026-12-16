@@ -59,14 +59,22 @@ function isObfuscated(value) {
   return typeof value === 'string' && value.startsWith('obf1:')
 }
 
+// 列表只展示识别所需的字段，避免把整条配置或敏感值放进升级弹窗。
+function fieldText(field, value) {
+  if (/secret|password|token|api[_-]?key|access[_-]?key/i.test(field) || isObfuscated(value)) {
+    return `${field} = ***`
+  }
+  return value !== null && typeof value === 'object' ? field : `${field} = ${value}`
+}
+
 // 把一个文件条目的操作项翻译成大白话明细
 function fileOperations(file) {
   const ops = []
   for (const item of file.overwrite_items || []) {
     if (typeof item === 'string') {
       ops.push(`删除 ${item}`)
-    } else if ('value' in item && item.value && !isObfuscated(item.value)) {
-      ops.push(`修改 ${item.key} → ${item.value}`)
+    } else if ('value' in item) {
+      ops.push(`修改 ${fieldText(item.key, item.value)}`)
     } else {
       ops.push(`将 ${item.key} 与随包模板对齐`)
     }
@@ -75,11 +83,20 @@ function fileOperations(file) {
     ops.push(`删除 ${item}`)
   }
   for (const item of file.add_items || []) {
-    if ('value' in item && item.value && !isObfuscated(item.value)) {
-      ops.push(`新增 ${item.key} = ${item.value}`)
+    if ('value' in item && item.value != null && item.value !== '') {
+      ops.push(`新增 ${fieldText(item.key, item.value)}`)
     } else {
       ops.push(`自动补齐 ${item.key}（值来自随包模板）`)
     }
+  }
+  for (const item of file.append_items || []) {
+    const field = item.unique_by
+    const detail = field ? `（${fieldText(field, item.value?.[field])}，已存在则保留）` : '（相同项不重复添加）'
+    ops.push(`向 ${item.key} 追加一项${detail}`)
+  }
+  for (const item of file.remove_items || []) {
+    const match = Object.entries(item.match || {}).map(([key, value]) => fieldText(key, value))
+    ops.push(match.length ? `从 ${item.key} 移除满足 ${match.join(' 且 ')} 的项` : `移除条件为空：${item.key}`)
   }
   return ops
 }

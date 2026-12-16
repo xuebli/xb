@@ -31,52 +31,44 @@ def split_inline_comment(content: str) -> tuple[str, str | None]:
     return content, None
 
 
-def parse_yaml_labels(path: Path | str) -> dict[str, str]:
-    """逐行扫描 yaml，提取行尾注释作为显示名。
+def _line_paths(text: str) -> dict[int, str]:
+    """按 YAML 节点定位行号，列表内的字段也带下标，如 servers[1].host。"""
+    paths = {}
+    visited = set()
 
-    - 映射项：缩进栈拼出点路径，如 `ports.backend`
-    - 列表项：归属最近的映射 key，路径带下标，如 `business.tags[0]`
-    纯注释行、空行忽略；解析失败返回空表（不影响调用方正常写盘）。
-    """
+    def visit(node, prefix):
+        if id(node) in visited or getattr(node, 'flow_style', False):
+            return
+        visited.add(id(node))
+        if isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                name = f"{prefix}.{key.value}" if prefix else str(key.value)
+                paths[key.start_mark.line] = name
+                visit(value, name)
+        elif isinstance(node, yaml.SequenceNode):
+            for index, value in enumerate(node.value):
+                name = f"{prefix}[{index}]"
+                paths.setdefault(value.start_mark.line, name)
+                visit(value, name)
+
+    visit(yaml.compose(text, Loader=yaml.SafeLoader), '')
+    return paths
+
+
+def parse_yaml_labels(path: Path | str) -> dict[str, str]:
+    """提取行尾注释作为显示名，忽略纯注释行和空行。"""
     labels: dict[str, str] = {}
     try:
         text = Path(path).read_text(encoding="utf-8")
-    except (FileNotFoundError, OSError):
+        paths = _line_paths(text)
+    except (OSError, yaml.YAMLError):
         return labels
 
-    stack: list[tuple[int, str]] = []
-    list_ctx = {"path": None, "indent": -1, "idx": 0}
-    for raw_line in text.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        head, comment = split_inline_comment(stripped)
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-
-        if stripped.startswith("- "):
-            # 列表项：归属最近的映射 key，同层级连续项下标递增
-            if not stack:
-                continue
-            parent = ".".join(k for _, k in stack)
-            if list_ctx["path"] != parent or list_ctx["indent"] != indent:
-                list_ctx.update(path=parent, indent=indent, idx=0)
-            else:
-                list_ctx["idx"] += 1
-            if comment is not None:
-                labels[f"{parent}[{list_ctx['idx']}]"] = comment
-            continue
-
-        if ":" not in head:
-            continue
-        key = head.split(":", 1)[0].strip().strip("\"'")
-        if not key:
-            continue
-        while stack and stack[-1][0] >= indent:
-            stack.pop()
-        stack.append((indent, key))
-        list_ctx.update(path=None, indent=-1, idx=0)
+    lines = text.splitlines()
+    for line, key in paths.items():
+        _, comment = split_inline_comment(lines[line])
         if comment is not None:
-            labels[".".join(k for _, k in stack)] = comment
+            labels[key] = comment
     return labels
 
 
@@ -87,41 +79,9 @@ def dump_yaml_with_labels(data: dict, labels: dict[str, str], path: Path | str) 
     """
     text = yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
     if labels:
-        out: list[str] = []
-        stack: list[tuple[int, str]] = []
-        list_ctx = {"path": None, "indent": -1, "idx": 0}
-        for raw_line in text.splitlines():
-            stripped = raw_line.strip()
-            appended = False
-            if stripped and not stripped.startswith("#"):
-                indent = len(raw_line) - len(raw_line.lstrip(" "))
-                if stripped.startswith("- "):
-                    if stack:
-                        parent = ".".join(k for _, k in stack)
-                        if (
-                            list_ctx["path"] != parent
-                            or list_ctx["indent"] != indent
-                        ):
-                            list_ctx.update(path=parent, indent=indent, idx=0)
-                        else:
-                            list_ctx["idx"] += 1
-                        label = labels.get(f"{parent}[{list_ctx['idx']}]")
-                        if label:
-                            out.append(f"{raw_line}  # {label}")
-                            appended = True
-                else:
-                    head = split_inline_comment(stripped)[0]
-                    if ":" in head:
-                        key = head.split(":", 1)[0].strip().strip("\"'")
-                        while stack and stack[-1][0] >= indent:
-                            stack.pop()
-                        stack.append((indent, key))
-                        list_ctx.update(path=None, indent=-1, idx=0)
-                        label = labels.get(".".join(k for _, k in stack))
-                        if label:
-                            out.append(f"{raw_line}  # {label}")
-                            appended = True
-            if not appended:
-                out.append(raw_line)
+        out = text.splitlines()
+        for line, key in _line_paths(text).items():
+            if label := labels.get(key):
+                out[line] += f"  # {label}"
         text = "\n".join(out) + "\n"
     Path(path).write_text(text, encoding="utf-8")

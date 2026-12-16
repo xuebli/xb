@@ -500,12 +500,16 @@ Windows 下服务不会继承当前 PowerShell 的 stdin，也不会弹出后台
 | 新增 secrets 键 | 先在 `secrets.yaml.example` 留空占位，再 `merge` + `add_items`（**不带 value**） |
 | 删除 / 改名配置键 | `merge` + `delete_items` 删旧键；改名场景再加 `add_items` 补新键 |
 | 修改默认值 / 取值范围 | `merge` + `overwrite_items`（带 value） |
+| 列表追加 | `merge` + `append_items`，每项 `{key, value, unique_by}`；按指定字段去重，已有同标识的现场配置优先。省略 `unique_by` 时按完整值去重 |
+| 列表移除 | `merge` + `remove_items`，每项 `{key, match}`；用非空对象指定稳定标识和原始默认值，所有字段匹配才移除。禁止按列表序号或 `delete_items` 删除某一行 |
 | 新增整个配置文件 | `create`（已存在则自动跳过，不覆盖用户文件） |
 | csv 等程序数据文件内容更新 | `overwrite` + 完整 `content`（启动时还会由 `sync_declared_overwrites` 自动对齐，覆盖前留 `.bak`） |
 
 **不需要写条目**：仅注释/格式调整；代码内 `default=` 兜底值与用户已有 yaml 实际值同步变化的纯读逻辑调整。
 
 ### 条目格式速查
+
+列表规则支持点路径。新版本首次启动会补做旧更新器未识别的增删，成功后在 `datas/config_lists.version` 记录进度。**后续变更另开当前版本块**，不能只删除历史追加声明。同条规则先追加、后移除，受 `keep_items` 保护的路径不变。示例见 `docs/自动更新说明.md`。
 
 顶层 key = **变更生效前用户所处的最后版本号**（即本次变更 commit **之前** `electron/package.json` 里的版本；不确定时问用户）。应用条件是 `用户当前版本 <= 块版本 < 要安装的包版本`（见 `backend/services/updater.py` 的 `filter_config_changes`），**不要**写成"引入变更的新版本号"——否则从上一旧版本直升引入版本的更新会被条件二挡掉，迁移失效。例：块 `"1.0.0"` 表示 1.0.0 及更早的用户配置还是旧结构，1.0.0 升 1.1.0 会应用，1.1.0 升 1.2.0 不再应用。
 

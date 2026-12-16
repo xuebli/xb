@@ -9,11 +9,13 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+import yaml
 
 from xb.utils.template_engine import TemplateEngine
 
 UPDATE_FILES = [
     "backend/services/updater.py",
+    "backend/services/list_migration.py",
     "backend/services/feishu_client.py",
     "backend/api/update/__init__.py",
     "scripts/feishu_upload.py",
@@ -37,19 +39,22 @@ def render_project(tmp_path):
     return _render
 
 
+def _load_module(monkeypatch, name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _load_updater(monkeypatch, path: Path):
-    """用轻量桩加载生成的更新服务，避免测试依赖完整生成项目环境。"""
+    """加载生成项目的实际配置读写和升级代码，只替换日志、飞书和系统权限接口。"""
     app_version = types.ModuleType("app_version")
     app_version.APP_VERSION = "1.0.0"
     managers = types.ModuleType("managers")
     managers.__path__ = []
     managers.get_logger = lambda _name: Mock()
-    managers.path_manager = Mock()
     managers.privileged_manager = Mock()
-    managers.secret_obfuscator = Mock()
-    yaml_comments = types.ModuleType("managers.yaml_comments")
-    yaml_comments.dump_yaml_with_labels = Mock()
-    yaml_comments.parse_yaml_labels = Mock()
     services = types.ModuleType("services")
     services.__path__ = []
     feishu = types.ModuleType("services.feishu_client")
@@ -57,17 +62,108 @@ def _load_updater(monkeypatch, path: Path):
     for name, module in {
         "app_version": app_version,
         "managers": managers,
-        "managers.yaml_comments": yaml_comments,
         "services": services,
         "services.feishu_client": feishu,
     }.items():
         monkeypatch.setitem(sys.modules, name, module)
 
-    spec = importlib.util.spec_from_file_location("rendered_updater", path)
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, spec.name, module)
-    spec.loader.exec_module(module)
-    return module
+    folder = path.parent.parent / "managers"
+    _load_module(monkeypatch, "managers.yaml_comments", folder / "yaml_comments.py")
+    managers.secret_obfuscator = _load_module(
+        monkeypatch, "managers.secret_obfuscator", folder / "secret_obfuscator.py"
+    )
+    managers.path_manager = _load_module(
+        monkeypatch, "managers.path_manager", folder / "path_manager.py"
+    ).path_manager
+    _load_module(monkeypatch, "services.list_migration", path.with_name("list_migration.py"))
+    return _load_module(monkeypatch, "services.updater", path)
+
+
+@pytest.mark.parametrize("old_updater", [True, False])
+def test_list_migration_upgrade_and_restart(monkeypatch, render_project, tmp_path, old_updater):
+    """跨版升级后首次启动补迁，现场改址、手工删除和旧清单都不能引起误删/回填。"""
+    project = render_project("update_demo", enable_update=True)
+    updater = _load_updater(monkeypatch, project / "backend/services/updater.py")
+    service, paths = updater.update_service, updater.path_manager
+    paths.bundled_configs_dir = project / "configs"
+    paths.config_dir = tmp_path / "user"
+    paths.config_dir.mkdir()
+    paths.get_config_path("config_changes.json").write_text("{}", encoding="utf-8")
+    config = paths.get_config_path("servers.yaml")
+    config.write_text(
+        "fleet:\n  nodes:\n  - id: old\n    host: original  # 已停用\n"
+        "  - id: edited\n    host: custom  # 保留现场备注\n"
+        "  - id: other\n    host: original  # 同地址其他条目\n",
+        encoding="utf-8",
+    )
+    changes = {}
+    for version, op, ids in [
+        ("1.11.0", "append_items", ["future"]),
+        ("1.10.0", "remove_items", ["old", "edited", "temporary"]),
+        ("1.9.0", "append_items", ["edited", "temporary", "new"]),
+    ]:
+        entries = []
+        for name in ids:
+            row = {"id": name, "host": "original"}
+            fields = {"match": row} if op == "remove_items" else {"value": row, "unique_by": "id"}
+            entries.append({"key": "fleet.nodes", **fields})
+        changes[version] = {"files": [{"filename": config.name, "action": "merge", op: entries}]}
+    paths.get_config_manifest_path().write_text(json.dumps(changes), encoding="utf-8")
+    if not old_updater:
+        paths.sync_declared_appends()  # 1.0.0 启动，尚未跨过任何版本块
+        selected = service.filter_config_changes(changes, "1.0.0", "1.11.0")
+        results = service.apply_config_changes(selected)
+        assert len(results) == 2 and all(r["success"] for r in results)
+        assert "temporary" not in config.read_text(encoding="utf-8")
+
+    paths.load_config(config.name)
+    monkeypatch.setattr(updater, "APP_VERSION", "1.11.0")
+    paths.sync_declared_appends()
+    assert paths.load_config(config.name)["fleet"]["nodes"] == [
+        {"id": "edited", "host": "custom"},
+        {"id": "other", "host": "original"},
+        {"id": "new", "host": "original"},
+    ]
+    assert config.with_suffix(".yaml.bak").exists()
+    assert "host: custom  # 保留现场备注" in config.read_text(encoding="utf-8")
+    assert "已停用" not in config.read_text(encoding="utf-8")
+    config.write_text("fleet:\n  nodes: []\n", encoding="utf-8")
+    assert paths.sync_declared_appends() == []
+    monkeypatch.setattr(updater, "APP_VERSION", "1.12.0")
+    paths.sync_declared_appends()
+    assert yaml.safe_load(config.read_text(encoding="utf-8"))["fleet"]["nodes"] == [
+        {"id": "future", "host": "original"}
+    ]
+
+
+def test_failed_list_migration_retries_without_losing_original(monkeypatch, render_project):
+    project = render_project("retry_demo", enable_update=True)
+    updater = _load_updater(monkeypatch, project / "backend/services/updater.py")
+    paths = updater.path_manager
+    config = paths.get_config_path("devices.yaml")
+    config.write_text("items: [{id: active}]\n", encoding="utf-8")
+    original = config.read_bytes()
+    rule = {"key": "items", "match": {}}
+    entry = {"filename": config.name, "remove_items": [rule]}
+    manifest = paths.get_config_manifest_path()
+    marker = paths.get_data_path("config_lists.version")
+    changes = {"0.9.0": {"files": [entry]}}
+    manifest.write_text(json.dumps(changes), encoding="utf-8")
+    with pytest.raises(ValueError, match="match"):
+        paths.sync_declared_appends()
+    assert config.read_bytes() == original and not marker.exists()
+
+    rule["match"] = {"id": "active"}
+    manifest.write_text(json.dumps(changes), encoding="utf-8")
+    with monkeypatch.context() as mp:
+        mp.setattr("os.replace", Mock(side_effect=OSError("模拟写入失败")))
+        with pytest.raises(OSError):
+            paths.sync_declared_appends()
+    assert config.read_bytes() == original and not marker.exists()
+    paths.sync_declared_appends()
+    assert yaml.safe_load(config.read_text(encoding="utf-8")) == {"items": []}
+    assert config.with_suffix(".yaml.bak").read_bytes() == original
+    assert marker.read_text(encoding="utf-8") == "1.0.0"
 
 
 def test_update_hash_is_strict_sha256(monkeypatch, render_project, tmp_path):

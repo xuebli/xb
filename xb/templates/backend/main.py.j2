@@ -74,6 +74,12 @@ async def lifespan(app: FastAPI):
             logger.info(f"已按新版本对齐配置文件: {synced}")
     except Exception as e:
         logger.warning(f"对齐配置文件失败: {e}")
+    try:
+        migrated = path_manager.sync_declared_appends()
+        if migrated:
+            logger.info(f"已完成配置列表迁移: {migrated}")
+    except Exception as e:
+        logger.warning(f"配置列表迁移失败，下次启动将重试: {e}")
 [% endif %]
     # 兜底：secrets.yaml 万一还有明文敏感键，启动时自动混淆（obf1: 前缀，防围观）。
     # 读取侧 get_config_value 对混淆值透明解密，业务代码无感知。

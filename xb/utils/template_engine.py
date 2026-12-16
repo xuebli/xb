@@ -204,16 +204,10 @@ class TemplateEngine:
             self._render_template(
                 "backend/app_version.py.j2", backend_dir / "app_version.py", context
             )
-            self._render_template(
-                "backend/services/updater.py.j2",
-                services_dir / "updater.py",
-                context,
-            )
-            self._render_template(
-                "backend/services/feishu_client.py.j2",
-                services_dir / "feishu_client.py",
-                context,
-            )
+            for name in ("updater", "list_migration", "feishu_client"):
+                self._render_template(
+                    f"backend/services/{name}.py.j2", services_dir / f"{name}.py", context
+                )
 
         if context["enable_feishu_notify"]:
             for name in ("feishu_notify", "feishu_report_card"):

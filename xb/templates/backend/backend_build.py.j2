@@ -47,6 +47,7 @@ PyInstaller.__main__.run(
         "--hidden-import=app_version",
         "--hidden-import=managers.secret_obfuscator",
         "--hidden-import=services.updater",
+        "--hidden-import=services.list_migration",
         "--hidden-import=services.feishu_client",
         "--hidden-import=api.update",
 [% endif %]

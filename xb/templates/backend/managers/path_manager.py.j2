@@ -5,9 +5,9 @@ import sys
 import yaml
 from pathlib import Path
 
-from .yaml_comments import dump_yaml_with_labels, parse_yaml_labels
-
 [% if enable_update %]
+from .yaml_comments import parse_yaml_labels
+
 
 def _deep_merge_missing(dst: dict, src: dict, prefix: str = "") -> list:
     """把 src 中 dst 缺失的键递归补入 dst（已有值一律不覆盖），返回补齐的键路径。
@@ -90,6 +90,14 @@ class PathManager:
 
     def get_config_dir(self) -> pathlib.Path:
         return self.config_dir
+[% if enable_update %]
+
+    def get_config_manifest_path(self) -> Path:
+        """安装版只信任随包清单，用户目录中的副本可能来自旧版。"""
+        if self.bundled_configs_dir is not None:
+            return self.bundled_configs_dir / "config_changes.json"
+        return self.get_config_path("config_changes.json")
+[% endif %]
 
     def get_data_path(self, filename: str) -> pathlib.Path:
         return self.data_dir / filename
@@ -242,10 +250,10 @@ class PathManager:
                         continue
                     added = _deep_merge_missing(dst_data, src_data)
                     if added:
-                        shutil.copy2(dst_path, dst_path.with_suffix(dst_path.suffix + ".bak"))
-                        # 回填用户已有的行尾注释（safe_dump 本身会丢注释）
-                        labels = parse_yaml_labels(dst_path)
-                        dump_yaml_with_labels(dst_data, labels, dst_path)
+                        from services.list_migration import save_merged_yaml
+
+                        save_merged_yaml(dst_path, dst_data, parse_yaml_labels(dst_path))
+                        self.reload_config(str(dst_path.relative_to(dst_root)))
                         copied.append(
                             f"[补齐] {dst_path.relative_to(dst_root)}: {', '.join(added)}"
                         )
@@ -254,6 +262,9 @@ class PathManager:
 
             dst_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src_path, dst_path)
+[% if enable_update %]
+            self.reload_config(str(dst_path.relative_to(dst_root)))
+[% endif %]
             copied.append(str(dst_path.relative_to(dst_root)))
 
         return copied
@@ -273,7 +284,7 @@ class PathManager:
             return []
         # 迁移声明是应用内部元数据，必须读新包资源；用户目录里的副本可能
         # 是首次安装留下的旧版，读它会导致新增的 overwrite 声明永远漏掉。
-        changes_path = src_root / "config_changes.json"
+        changes_path = self.get_config_manifest_path()
         if not changes_path.exists():
             return []
         try:
@@ -310,6 +321,29 @@ class PathManager:
             dst_path.write_text(src_text, encoding="utf-8")
             overwritten.append(name)
         return overwritten
+
+    def sync_declared_appends(self) -> list:
+        """补做旧更新器未识别的列表增删，只在成功后推进版本。"""
+        import json
+        from services.list_migration import atomic_target, sync_list_files
+        from services.updater import compare_version, update_service
+
+        marker = self.get_data_path("config_lists.version")
+        previous = marker.read_text(encoding="utf-8").strip() if marker.exists() else "0"
+        current = update_service.get_current_version()
+        if compare_version(previous, current) >= 0:
+            return []  # 同版重启或降级，不重复补回用户手动移除的项
+        manifest = self.get_config_manifest_path()
+        if not manifest.is_file():
+            return []
+        changes = json.loads(manifest.read_text(encoding="utf-8"))
+        if not isinstance(changes, dict):
+            raise ValueError("配置迁移清单的顶层必须是版本字典")
+        entries = update_service.filter_config_changes(changes, previous, current)
+        applied = sync_list_files(self, entries)
+        with atomic_target(marker) as temp:
+            temp.write_text(current, encoding="utf-8")
+        return applied
 [% endif %]
 
     def init_user_scripts(self) -> list:

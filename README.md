@@ -253,6 +253,7 @@ xb init demo --icon ./my-icon.png
 |------|------|
 | `backend/api/update/` | 更新接口（检查 / 信息 / 下载 / 进度 / 安装） |
 | `backend/services/updater.py` | 版本比较、信息拉取、下载校验、配置备份迁移、安装 |
+| `backend/services/list_migration.py` | YAML 列表按字段去重追加、按条件精确移除，迁移前备份并原子写入 |
 | `backend/services/feishu_client.py` | 飞书接口封装（文件夹列举、并发下载） |
 | `backend/managers/secret_obfuscator.py` | 敏感值混淆（`obf1:`，防围观级别） |
 | `backend/managers/privileged_manager.py` | polkit 特权客户端（pkexec 调 root 白名单执行器） |
@@ -273,6 +274,8 @@ xb init demo --icon ./my-icon.png
 （4 线程分块 + SHA256 校验 + `.part` 防半截包）→ 备份配置 → 按
 `config_changes.json` 迁移 → Ubuntu 走 polkit 免密安装（授权规则由 DEB
 postinst 预部署，管理员组无感、无密码落盘），Windows 等退出后静默安装。
+
+列表迁移支持 `append_items` 和 `remove_items`。新版本首次启动按版本顺序补做旧更新器遗漏的规则，成功后记录进度，同版重启不会再自动加回手动删除的条目。[配置示例](xb/templates/root/docs/自动更新说明.md#增删列表里的条目)。
 
 **飞书侧准备：** 开放平台建自建应用 → 开通 `drive:drive` 权限并发布 →
 建云盘文件夹，完整链接填入 `update_folder_url`。开发模式（源码运行）不支持
