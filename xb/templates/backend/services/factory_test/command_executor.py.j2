@@ -28,7 +28,7 @@ class CommandRegistry:
     def execute(self, command_key: str, *, sn: str, item_id: str, on_output=None) -> CommandResult:
         handler = self._handlers.get(command_key)
         if handler is None:
-            return CommandResult(ok=False, error=f"指令未接入: {command_key}")
+            return CommandResult(ok=False, error=f"程序里找不到「{command_key}」。请在「编辑测试项」里核对指令名。")
         try:
             return CommandResult(ok=True, value=str(handler(sn=sn, item_id=item_id, on_output=on_output) or ""))
         except Exception as exc:

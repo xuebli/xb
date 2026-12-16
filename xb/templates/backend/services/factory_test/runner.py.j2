@@ -16,11 +16,11 @@ from time import monotonic, sleep
 
 from managers import get_logger
 from schemas.factory_test import TestItem, TestSession, TestSummary
-from .command_executor import CommandRegistry
+from .command_executor import CommandRegistry, CommandResult
 from .definition import TestDefinition
 from .report import report_service
 from .result_compare import ResultComparator, get_overall_status
-from .result_presentation import format_log_text
+from .result_presentation import format_log_text, run_status_text
 
 logger = get_logger(__name__)
 
@@ -35,7 +35,7 @@ def _push_safely(callback, session):
     try:
         callback(session)
     except Exception as exc:
-        logger.warning(f"飞书推送失败: {exc}")
+        logger.warning(f"没能把这轮测试结果发到飞书。错误信息：{exc}")
 
 [% endif %]
 
@@ -109,7 +109,7 @@ class TestRunner:
             status="ready",
             summary=TestSummary(total=len(items), pending=len(items)),
             items=items,
-            logs=["已加载 CSV 测试计划，等待开始测试。"],
+            logs=["测试清单已准备好。"],
         )
 
     def run_once(self, sn: str, notify: bool = False) -> TestSession:
@@ -123,15 +123,15 @@ class TestRunner:
         if standalone_items:
             items = standalone_items
             names = "、".join(item.name for item in standalone_items)
-            self._log(logs, f"单独测试模式，仅执行勾选的 {len(standalone_items)} 项: {names}")
+            self._log(logs, f"这次只测勾选的 {len(standalone_items)} 项：{names}。")
         else:
             items = all_items
 
         self._active_items, self._active_sn, self._active_logs = items, sn, logs
         self._session_id = self._make_session_id(sn)
         self._started_at = monotonic()
-        self._log(logs, f"开始测试: SN={sn or '(未输入)'}")
-        self._log(logs, f"测试项来源: {plan.source}，共 {len(items)} 项，按 CSV 行顺序执行")
+        self._log(logs, f"开始测试。设备序列号（SN）：{sn or '未填写'}")
+        self._log(logs, f"这轮共测 {len(items)} 项，按测试清单 {plan.source} 里的顺序进行。")
         passed = failed = skipped = 0
         stopped = False
         aborted = False
@@ -143,7 +143,7 @@ class TestRunner:
                 skipped += self._mark_remaining_skipped(items[index - 1:], logs)
                 break
 
-            self._log(logs, f"测试项 {index}/{len(items)}: {item.name}")
+            self._log(logs, f"测试项 {index}/{len(items)}：{item.name}")
             item.status = "running"
             # 立即推送 running 状态，让前端在长耗时指令期间可见
             self._notify_progress(sn, items, logs, passed, failed, skipped)
@@ -153,10 +153,13 @@ class TestRunner:
             item.duration = round(monotonic() - item_start, 2)
             if outcome == "passed":
                 passed += 1
+                self._log(logs, f"本项通过：{item.result_message}")
             elif outcome == "failed":
                 failed += 1
+                self._log(logs, f"本项测试失败：{item.result_message}")
             else:
                 skipped += 1
+                self._log(logs, f"本项已跳过：{item.result_message}")
 
             self._notify_progress(sn, items, logs, passed, failed, skipped)
             if outcome == "stopped":
@@ -166,8 +169,8 @@ class TestRunner:
             if fatal:
                 # 环境类故障（工装/链路连不上）：后续项无意义，按未执行跳过
                 aborted = True
-                abort_reason = f"指令 {item.command_key} 连接异常: {item.result_message}"
-                self._log(logs, f"⚠ {abort_reason}，停止后续测试项")
+                abort_reason = f"连接出了问题。{item.result_message}"
+                self._log(logs, "连接出了问题，本轮测试已停止。请检查设备和测试工装的连接，再重新测试。")
                 skipped += self._mark_remaining_skipped(items[index:], logs)
                 break
 
@@ -180,12 +183,13 @@ class TestRunner:
             aborted=aborted,
         )
         if status == "failed" and failed == 0:
-            reason = "测试计划为空" if not items else f"仍有 {skipped} 个测试项未执行或被跳过"
-            self._log(logs, f"{reason}，整体不能判定 PASS")
+            reason = ("没有要测的项目。请点「编辑测试项」，检查哪些项目需要测试。" if not items
+                      else f"有 {skipped} 项没有测完，整轮不能算通过。")
+            self._log(logs, reason)
         total_duration = round(monotonic() - self._started_at, 2)
         summary = TestSummary(total=len(items), passed=passed, failed=failed, pending=0, skipped=skipped)
-        self._log(logs, f"测试{'已停止' if stopped else '完成'}: "
-                        f"通过={passed} 失败={failed} 跳过={skipped} 总耗时={total_duration}s")
+        self._log(logs, f"本轮结果：{run_status_text(status)}。通过 {passed} 项，未通过 {failed} 项，"
+                        f"跳过 {skipped} 项，共用 {total_duration:g} 秒。")
         session = TestSession(
             session_id=self._session_id,
             sn=sn, status=status, summary=summary,
@@ -194,31 +198,31 @@ class TestRunner:
         )
         try:
             report_path = self.report_service.generate(session)
-            self._log(session.logs, f"报告已归档: {report_path}")
+            self._log(session.logs, f"测试报告已保存：{report_path}")
         except Exception as exc:
             logger.error(f"生成测试报告失败: {exc}", exc_info=True)
-            self._log(session.logs, f"报告生成失败: {exc}")
+            self._log(session.logs, f"没能保存完整的测试报告和日志。请把这条错误信息发给维护人员：{exc}")
 [% if enable_feishu_notify or enable_feishu_bitable %]
         # 飞书推送（--feishu-notify / --feishu-bitable）：前端勾选「飞书通知」才执行；
         # 人工停止/中止的测试不推送（结果不完整，推出去也是噪音）；
         # 后台线程池异步写（飞书 API 往返慢，不阻塞测试收尾），失败只记日志
         if notify:
             if session.status not in ("passed", "failed") or session.abort_reason:
-                self._log(session.logs, "测试被人工停止/中止，跳过飞书推送")
+                self._log(session.logs, "这轮测试没有做完，结果不会发到飞书。")
             else:
 [% if enable_feishu_notify %]
                 try:
                     from services.feishu_notify import notify_test_report
                     _push_pool.submit(_push_safely, notify_test_report, session)
                 except Exception as exc:
-                    logger.warning(f"飞书通知任务提交失败: {exc}")
+                    logger.warning(f"没能发送飞书通知。错误信息：{exc}")
 [% endif %]
 [% if enable_feishu_bitable %]
                 try:
                     from services.feishu_bitable import write_test_session
                     _push_pool.submit(_push_safely, write_test_session, session)
                 except Exception as exc:
-                    logger.warning(f"多维表格任务提交失败: {exc}")
+                    logger.warning(f"没能把测试结果写到飞书多维表格。错误信息：{exc}")
 [% endif %]
 [% endif %]
         if self.on_progress:
@@ -231,8 +235,7 @@ class TestRunner:
         key = item.command_key.strip()
         if not key:
             item.status = "skipped"
-            item.result_message = "无指令键（占位/待接入项）"
-            self._log(logs, f"跳过: {item.name}")
+            item.result_message = "测试清单里没有为这一项填写指令。"
             return "skipped", False
         if key == "delay" or key.startswith("delay:"):
             return self._run_delay(item, logs), False
@@ -248,34 +251,30 @@ class TestRunner:
             seconds = max(float(arg), 0.0)
         except ValueError:
             seconds = 1.0
-        self._log(logs, f"延时 {seconds:g} 秒")
+        self._log(logs, f"请稍等 {seconds:g} 秒，程序会自动继续。")
         deadline = monotonic() + seconds
         while monotonic() < deadline:
             if self._stop_requested.is_set():
                 item.status = "skipped"
-                item.result_message = "延时期间停止测试"
+                item.result_message = "等待期间，操作员停止了测试。"
                 return "stopped"
             sleep(min(0.1, max(deadline - monotonic(), 0)))
         item.status = "passed"
-        item.result_message = f"延时{seconds:g}秒完成"
+        item.result_message = f"已等满 {seconds:g} 秒。"
         return "passed"
 
     def _run_manual_confirm(self, item: TestItem, logs: list[str], sn: str) -> tuple[str, bool]:
         """人工确认项：可多次执行实际指令观察效果，操作员判定通过/不通过。"""
         actual_cmd = self._command_suffix(item.command_key)
         if actual_cmd:
-            result = self.registry.execute(actual_cmd, sn=sn, item_id=item.id)
-            item.actual_value = result.value
-            self._log(logs, f"指令: {actual_cmd} -> {result.value or result.error}")
+            result = self._execute_command(item, actual_cmd, logs, sn)
             if not result.ok:
-                item.status = "failed"
-                item.result_message = result.error or "指令执行失败"
                 return "failed", result.fatal
 
         item.manual_stage = "await_confirm"
         self._manual_failed.clear()
         self._pause_requested.set()
-        self._log(logs, f"⏸ 人工确认项: {item.name}，等待操作员判定...")
+        self._log(logs, f"请按「{item.name}」的测试方法观察设备，再点「确认通过」或「不通过」。")
         self._notify_current()
         while self._pause_requested.is_set() and not self._stop_requested.is_set():
             sleep(0.1)
@@ -283,18 +282,16 @@ class TestRunner:
         item.manual_stage = ""
         if self._stop_requested.is_set():
             item.status = "skipped"
-            item.result_message = "操作员停止测试"
+            item.result_message = "操作员在确认结果前停止了测试。"
             return "stopped", False
         if self._manual_failed.is_set():
             self._manual_failed.clear()
             item.status = "failed"
-            item.result_message = "操作员判定不通过"
-            self._log(logs, "判定: failed - 操作员判定不通过")
+            item.result_message = "操作员选择了「不通过」。"
             return "failed", False
 
         item.status = "passed"
-        item.result_message = "操作员确认通过"
-        self._log(logs, "判定: passed - 操作员确认通过")
+        item.result_message = "操作员选择了「确认通过」。"
         return "passed", False
 
     def _run_precheck_confirm(self, item: TestItem, logs: list[str], sn: str) -> tuple[str, bool]:
@@ -302,14 +299,13 @@ class TestRunner:
         actual_cmd = self._command_suffix(item.command_key)
         if not actual_cmd:
             item.status = "failed"
-            item.result_message = "准备确认项未配置实际指令（precheck_confirm:指令键）"
-            self._log(logs, f"判定: failed - {item.result_message}")
+            item.result_message = "没有填写准备好后要执行的指令。请在「编辑测试项」中补全 precheck_confirm: 后面的指令名。"
             return "failed", False
 
         item.manual_stage = "await_start"
         self._manual_start_requested.clear()
         self._pause_requested.set()
-        self._log(logs, f"⏸ 准备确认项: {item.name}，等待操作员完成准备...")
+        self._log(logs, f"请按「{item.name}」的测试方法做好准备，再点「开始测试」。")
         self._notify_current()
         while not self._manual_start_requested.is_set() and not self._stop_requested.is_set():
             sleep(0.1)
@@ -318,10 +314,10 @@ class TestRunner:
         item.manual_stage = ""
         if self._stop_requested.is_set():
             item.status = "skipped"
-            item.result_message = "操作员停止测试"
+            item.result_message = "操作员在准备时停止了测试。"
             return "stopped", False
 
-        self._log(logs, f"▶ 准备已确认，执行指令: {actual_cmd}")
+        self._log(logs, f"准备好了，开始执行「{actual_cmd}」。")
         original_key = item.command_key
         item.command_key = actual_cmd
         try:
@@ -329,22 +325,25 @@ class TestRunner:
         finally:
             item.command_key = original_key
 
-    def _run_command_item(self, item: TestItem, logs: list[str], sn: str) -> tuple[str, bool]:
-        """普通指令项：registry 执行 + comparator 判定。"""
-        result = self.registry.execute(item.command_key, sn=sn, item_id=item.id)
+    def _execute_command(self, item: TestItem, key: str, logs: list[str], sn: str) -> CommandResult:
+        result = self.registry.execute(key, sn=sn, item_id=item.id)
         item.actual_value = result.value
-        self._log(logs, f"指令: {item.command_key} -> {result.value or result.error}")
-
+        if result.ok or result.value:
+            self._log(logs, f"读到的结果（{key}）：{result.value or '（没有内容）'}")
         if not result.ok:
             item.status = "failed"
-            item.result_message = result.error or "指令执行失败"
-            self._log(logs, f"判定: failed - {item.result_message}")
+            item.result_message = f"没能执行指令「{key}」。{result.error or '程序没有提供错误原因。'}"
+        return result
+
+    def _run_command_item(self, item: TestItem, logs: list[str], sn: str) -> tuple[str, bool]:
+        """普通指令项：registry 执行 + comparator 判定。"""
+        result = self._execute_command(item, item.command_key, logs, sn)
+        if not result.ok:
             return "failed", result.fatal
 
         compare = self.comparator.compare(standard=item.pass_standard, response=result.value, sn=sn)
         item.status = "passed" if compare.passed else "failed"
         item.result_message = compare.message
-        self._log(logs, f"标准: {item.pass_standard or '有返回值'} | 判定: {item.status} - {compare.message}")
         return item.status, False
 
     # ---- 内部工具 ----
@@ -369,7 +368,8 @@ class TestRunner:
                 item.manual_stage = ""
                 item.result_message = "测试已停止，未执行"
                 count += 1
-        self._log(logs, "剩余测试项已跳过。")
+        if count:
+            self._log(logs, f"剩下的 {count} 项还没有测，已跳过。")
         return count
 
     def _notify_progress(self, sn, items, logs, passed, failed, skipped):

@@ -21,7 +21,7 @@ logger = get_logger(__name__)
 
 def _demo_echo(sn: str = "", **_) -> str:
     """示例指令：回显 SN，演示注册方式；接入真实硬件后可删除。"""
-    logger.info(f"demo_echo 被调用: sn={sn!r}")
+    logger.info(f"示例测试使用的设备序列号（SN）：{sn or '未填写'}")
     return f"echo:{sn or 'no-sn'}"
 
 

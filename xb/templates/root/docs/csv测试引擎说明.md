@@ -80,7 +80,7 @@ command_registry.register("read_voltage", _read_voltage)
 - 返回字符串 = 执行成功，交给 PASS 标准判定；
 - 抛异常 = 失败；**抛 `ConnectionError` 子类 = 环境类故障（fatal）**，
   runner 中止后续所有测试项（按未执行跳过），避免工装问题导致整批误判；
-- handler 不要自行 `print`，用 `get_logger` 记日志。
+- 用 `get_logger` 写日志。文字写给操作员看：先说正在测什么、哪里没通过；需要人操作时，写出界面上的按钮名。指令名、原始读数和错误信息也要保留，方便排查。
 
 模板自带 `demo_echo` 示例指令（回显 SN），接入真实硬件后删除。
 

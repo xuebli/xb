@@ -64,7 +64,7 @@ class DashboardService:
             try:
                 record = json.loads(result_file.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
-                logger.warning(f"看板数据读取失败 {result_file.name}: {e}")
+                logger.warning(f"看板读不到这份测试结果，已跳过这条记录：{result_file}。错误信息：{e}")
                 continue
             if isinstance(record, dict):
                 yield record

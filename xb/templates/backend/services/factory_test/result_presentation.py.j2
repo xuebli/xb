@@ -6,7 +6,11 @@ from managers import path_manager
 
 
 _FIELD = re.compile(r"；[ \t]*(?=[^\s；])")
-_COMMAND = re.compile(r"^(?:\[\d{2}:\d{2}:\d{2}\] )?指令: \S+ -> ")
+_COMMAND = re.compile(r"^(?:\[\d{2}:\d{2}:\d{2}\] )?(?:读到的结果（[^）]+）：|指令: \S+ -> )")
+
+
+def run_status_text(status: str) -> str:
+    return {"passed": "通过", "failed": "未通过", "stopped": "已停止"}.get(status, status)
 
 
 def format_log_text(text: str) -> str:

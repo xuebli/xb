@@ -21,20 +21,21 @@ class TestControlService:
     def start(self, sn: str, notify: bool = False) -> TestSession:
         with self._lock:
             if self._future and not self._future.done():
-                raise RuntimeError("已有测试正在执行")
+                raise RuntimeError("上一轮测试还在进行，请等它结束后再开始。")
             self.runner.reset_control()
             self._future = None
             preview = self.runner.create_preview_session(sn)
             preview.status = "running"
             started_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            message = f"开始新一轮测试。设备序列号（SN）：{sn.strip() or '未填写'}，测试记录编号：{preview.session_id}"
             logger.info("=" * 72)
-            logger.info(f"开始新一轮测试 · 会话ID: {preview.session_id} · SN: {sn.strip() or '(未输入)'}")
+            logger.info(message)
             logger.info("=" * 72)
             # 每轮测试以醒目的边界开始，便于日志面板和导出日志区分连续测试。
             preview.logs.extend([
                 "",
                 "=" * 72,
-                f"[{started_at}] 开始新一轮测试 · 会话ID: {preview.session_id}",
+                f"[{started_at}] {message}",
                 "=" * 72,
             ])
             self._session = preview
@@ -91,5 +92,5 @@ class TestControlService:
             if self._session:
                 self._session.status = "failed"
                 self._session.logs.append(
-                    f"[{datetime.now().strftime('%H:%M:%S')}] 测试执行异常: {exc}"
+                    f"[{datetime.now().strftime('%H:%M:%S')}] 程序遇到错误，这轮测试没能做完。请把这条错误信息发给维护人员：{exc}"
                 )

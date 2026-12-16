@@ -130,7 +130,11 @@
 - **资源目录按实际需求新增，禁止预声明占位目录**：只有项目真正引入某类资源时，才创建对应目录（例如 `external/`、`firmwares/`、`vendor/`），不要提前创建空目录、常量或无实际用途的路径接口。新增后必须同步检查并按需修改：`TemplateEngine` 的生成/复制逻辑、`electron/package.json` 的 `build.extraResources`、`PathManager` 的开发态与安装态路径、需要用户写入时的首次启动初始化逻辑，以及 README 的项目结构说明。
 - **可写资源与安装资源分离**：安装包内资源是只读源；确需运行时修改的资源，Windows 放到 `C:\Users\<用户>\AppData\Local\[[ package_name]]\<resource>\`，Linux 放到 `~/.local/share/[[ package_name]]/<resource>/`，并由 `path_manager` 提供统一路径。首次初始化只复制不存在的文件，不得覆盖用户已有文件；若资源应始终保持安装包版本，则直接读取安装资源目录，不复制到用户目录。
 - **manager 单例**：模块底部导出 `xxx_manager = XxxManager(...)` 这种单例。业务代码直接用单例，不要自己 `XxxManager()` 实例化（测试场景例外）。
-- **日志中文 + 统一 `get_logger`**：`from managers import get_logger` → `logger = get_logger(__name__)`；不要 `print()` 也不要 `import logging`。
+- **新增或修改的运行日志必须用中文大白话**：无论是终端输出、界面里的执行日志，还是保存的 `.log` 文件，都要让第一次用软件的人看得懂。
+  - 用短句说清楚正在做什么、结果怎样。出错时说清哪一步没成功；知道原因就写，不知道就别猜。需要人操作时，直接说下一步做什么，按钮名要和界面一致。
+  - 例如，设备没有按时回复时，不要只写 `read timeout (5s)`，要写「等了 5 秒，设备还没回复。请检查连接线，再点『开始测试』。」
+  - 排查问题需要的读数、单位、指令名或错误码放在白话说明后面，敏感信息先脱敏。只改给人看的文字，保留程序用来判断状态的固定标记（如 `应用启动完成`）。
+  - 后端统一用 `from managers import get_logger` → `logger = get_logger(__name__)` 写日志；不要 `print()`，也不要 `import logging`。
 - **服务默认仅本机访问**：FastAPI 与 Vite 均绑定 `127.0.0.1`，CORS 只允许本机 Electron/Vite 页面来源，终端 WebSocket 必须校验同一组 `Origin`。终端、设置和更新接口未实现完整身份认证，禁止直接改成 `0.0.0.0` 暴露到局域网；确需 LAN 时必须先补认证与授权。
 - **Electron 快捷键必须保留**：`electron/main.js` 隐藏菜单后要显式支持 `F12` / `Ctrl+Shift+I` 打开 DevTools、`F11` 全屏、`Ctrl/Cmd + +/-/0` 缩放/重置、`Ctrl/Cmd + 鼠标滚轮` 缩放。改窗口或菜单逻辑时不要破坏这些桌面基础能力。
 - **Electron 退出必须清理完整后端进程树**：Windows 在 `before-quit` 中同步执行 `taskkill /PID <serverPid> /T /F`，不能只调用 `backend.kill()`；Linux/macOS 启动后端时使用独立进程组，退出时先向整个进程组发送 `SIGTERM`，超时后发送 `SIGKILL`。[% if enable_terminal %]终端 PTY、PowerShell/bash 及其[% endif %]业务子进程都必须随应用退出。

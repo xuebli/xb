@@ -6,7 +6,7 @@ from pathlib import Path
 
 from managers import get_logger, path_manager
 from schemas.factory_test import TestItem, TestSession
-from .result_presentation import format_log_text, present_report
+from .result_presentation import format_log_text, present_report, run_status_text
 
 logger = get_logger(__name__)
 
@@ -183,14 +183,12 @@ class ReportService:
 
     def _render_log(self, session: TestSession) -> str:
         header = [
-            f"测试报告: {session.session_id}",
-            f"SN: {session.sn}",
-            f"整体结果: {session.status}",
-            f"总测试项: {session.summary.total}",
-            f"通过项: {session.summary.passed}",
-            f"失败项: {session.summary.failed}",
-            f"跳过项: {session.summary.skipped}",
-            f"总耗时: {session.total_duration}s",
+            f"测试记录编号：{session.session_id}",
+            f"设备序列号（SN）：{session.sn or '未填写'}",
+            f"本轮结果：{run_status_text(session.status)}",
+            f"共 {session.summary.total} 项：通过 {session.summary.passed} 项，"
+            f"未通过 {session.summary.failed} 项，跳过 {session.summary.skipped} 项。",
+            f"共用 {session.total_duration:g} 秒。",
             "",
             "=" * 80,
             "完整测试日志:",
