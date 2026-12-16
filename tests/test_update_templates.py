@@ -346,6 +346,34 @@ def test_update_migration_failure_blocks_install(monkeypatch, render_project):
     service.install.assert_called_once_with("/tmp/app.deb")
 
 
+@pytest.mark.parametrize('failed_step', ['merge', 'launch'])
+def test_update_restores_touched_files_on_error(monkeypatch, render_project, failed_step):
+    project = render_project('rollback', enable_update=True)
+    updater = _load_updater(monkeypatch, project / 'backend/services/updater.py')
+    svc = updater.update_service
+    config = project / 'configs/table.yaml'
+    config.write_text('device: A  # original\n', encoding='utf-8')
+    previous = config.with_suffix('.yaml.bak')
+    previous.write_text('previous backup', encoding='utf-8')
+    before = {p.name: p.read_bytes() for p in config.parent.iterdir() if p.is_file()}
+    changes = [
+        {'filename': config.name, 'action': 'merge', 'overwrite_items': [{'key': 'device', 'value': 'B'}]},
+        {'filename': 'extra.yaml', 'action': 'create', 'content': {'flag': True}},
+    ]
+    if failed_step == 'merge':
+        changes.append({'filename': 'missing.yaml', 'action': 'merge', 'add_items': [{'key': 'x', 'value': 1}]})
+    svc.get_download_state = Mock(return_value={'status': 'done', 'path': 'fake.deb'})
+    svc.fetch_update_info = Mock(return_value=({'version': '2.0.0'}, 'remote'))
+    svc.filter_config_changes = Mock(return_value=changes)
+    svc.install = Mock(side_effect=OSError('无法启动安装器'))
+    api, error = _load_update_api(monkeypatch, project / 'backend/api/update/__init__.py', svc)
+    with pytest.raises(error) as caught:
+        api.install_update(types.SimpleNamespace(apply_config=True))
+    assert '已恢复' in caught.value.detail
+    assert {p.name: p.read_bytes() for p in config.parent.iterdir() if p.is_file()} == before
+    assert svc.install.called == (failed_step == 'launch')
+
+
 def test_update_progress_polling_is_serial_and_generation_safe(render_project):
     target = render_project("updatable_app", enable_update=True)
     source = (target / "frontend" / "src" / "composables" / "useUpdate.js").read_text(

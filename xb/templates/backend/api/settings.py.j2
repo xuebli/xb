@@ -307,6 +307,12 @@ async def put_app_settings(payload: dict):
         if err:
             errors.append(err)
             continue
+        current = _get_nested(secrets if key in secret_keys else config, key, field.get('default'))
+        if key in secret_keys and isinstance(current, str):
+            from managers.secret_obfuscator import deobfuscate
+            current = deobfuscate(current)
+        if value == current:
+            continue
         validated[key] = value
         if field.get("requires_restart"):
             restart_keys.append(key)
@@ -338,6 +344,7 @@ async def put_app_settings(payload: dict):
     }
     return {
         "values": _masked_values(list(fields.values()), fresh_values),
+        "changed": sorted(validated),
         "restart_required": sorted(set(restart_keys)),
         "ignored_unknown": unknown,
     }

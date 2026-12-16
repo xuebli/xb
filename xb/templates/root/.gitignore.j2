@@ -27,6 +27,9 @@ Thumbs.db
 datas/logs/
 datas/pids/
 datas/reports/
+[% if enable_csv_test %]
+datas/.reports-v1.sqlite3*
+[% endif %]
 [% if enable_update %]
 datas/updates/
 datas/config_lists.version

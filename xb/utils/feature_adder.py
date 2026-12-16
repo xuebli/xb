@@ -613,8 +613,7 @@ def _backend_port(project_dir: Path) -> int:
 def verify_startup(project_dir: Path, health_endpoint: str | None, console) -> tuple[bool, str]:
     """启动开发环境，探测后端健康端点与特性路由，最后恢复停止。
 
-    判定：/api/health 有任何 HTTP 响应 = 后端活着（401 是登录墙正常行为）；
-    特性端点响应非 404 = 路由已注册（405=只接受其他方法，同样证明已挂载）。
+    健康检查只接受成功响应或登录拦截。通知测试接口只支持 POST，探测时不发消息。
     """
     port = _backend_port(project_dir)
     base = f"http://127.0.0.1:{port}"
@@ -630,14 +629,21 @@ def verify_startup(project_dir: Path, health_endpoint: str | None, console) -> t
         if start.returncode != 0:
             tail = (start.stdout or "").strip().splitlines()[-3:]
             return False, "dev.py start 失败: " + " / ".join(tail)
-        if _poll_status(f"{base}/api/health", timeout_s=60) is None:
+        health = _poll_status(f"{base}/api/health", timeout_s=60)
+        if health is None:
             return False, "后端 /api/health 60s 无响应（查 datas/logs/backend.log）"
+        if not (200 <= health < 300 or health == 401):
+            return False, f"后端启动检查失败（HTTP {health}），请查看 datas/logs/backend.log"
         if health_endpoint:
             status = _poll_status(f"{base}{health_endpoint}", timeout_s=20)
             if status is None:
                 return False, f"{health_endpoint} 无响应"
             if status == 404:
                 return False, f"{health_endpoint} 返回 404，特性路由未注册"
+            if status == 401 and health == 401:
+                return True, "服务已启动，需要登录后才能使用该功能（HTTP 401）"
+            if not (200 <= status < 300 or (status == 405 and health_endpoint == '/api/notify/test')):
+                return False, f"{health_endpoint} 检查失败（HTTP {status}），请查看 datas/logs/backend.log"
             return True, f"后端正常，{health_endpoint} 已注册（HTTP {status}）"
         return True, "后端正常"
     finally:

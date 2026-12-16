@@ -1,0 +1,47 @@
+"""记录 dev.py 启动的进程。PID 会被系统重复使用，单凭一个数字不能停服务。"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+
+def birth_id(pid: int) -> str | None:
+    if type(pid) is not int or pid <= 1:
+        return None
+    try:
+        if sys.platform.startswith('linux'):
+            fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+            if fields[0] == 'Z':
+                return None
+            return Path('/proc/sys/kernel/random/boot_id').read_text().strip() + ':' + fields[19]
+        if os.name == 'nt':
+            command = ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                       f'(Get-Process -Id {pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks']
+        else:
+            command = ['ps', '-p', str(pid), '-o', 'lstart=']
+        value = subprocess.check_output(command, text=True, stderr=subprocess.DEVNULL, timeout=5).strip()
+        return value or None
+    except (OSError, subprocess.SubprocessError, IndexError, UnicodeError):
+        return None
+
+
+def record_started(path: Path, pid: int) -> None:
+    birth = birth_id(pid)
+    if not birth:
+        raise RuntimeError('没能确认新进程的身份，请检查启动日志。')
+    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as tmp:
+        json.dump({'pid': pid, 'birth': birth, 'owner': str(path.resolve())}, tmp)
+    os.replace(tmp.name, path)
+
+
+def owned_pid(path: Path) -> int | None:
+    try:
+        rec = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(rec, dict) or not rec.get('birth') or rec.get('owner') != str(path.resolve()):
+        return None  # 旧版记录只有 PID，或文件从另一个项目复制过来
+    pid = rec.get('pid')
+    return pid if birth_id(pid) == rec['birth'] else None

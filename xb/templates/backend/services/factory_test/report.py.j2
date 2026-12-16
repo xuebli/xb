@@ -6,6 +6,8 @@ from pathlib import Path
 
 from managers import get_logger, path_manager
 from schemas.factory_test import TestItem, TestSession
+from services.session_id import session_datetime
+from .history_index import history_index
 from .result_presentation import format_log_text, present_report, run_status_text
 
 logger = get_logger(__name__)
@@ -30,7 +32,8 @@ REPORT_CSS = """
         th:nth-child(7), td:nth-child(7) { width: 28%; min-width: 180px; word-break: break-word; white-space: pre-wrap; }
         tr:hover { background-color: #f5f5f5; }
         .stamp { position: absolute; right: 50px; top: 50px; width: 200px; height: 200px; opacity: 0.15; transform: rotate(15deg); z-index: 10; pointer-events: none; }
-        .passed-stamp, .failed-stamp { border-radius: 50%; display: flex; justify-content: center; align-items: center; font-size: 36px; font-weight: bold; }
+        .passed-stamp, .failed-stamp, .stopped-stamp { border-radius: 50%; display: flex; justify-content: center; align-items: center; font-size: 36px; font-weight: bold; }
+        .stopped-stamp { border: 15px solid #777; color: #555; }
         .passed-stamp { border: 15px solid rgba(46, 204, 113, 0.3); color: rgba(39, 174, 96, 0.8); }
         .failed-stamp { border: 15px solid rgba(231, 76, 60, 0.3); color: rgba(192, 57, 43, 0.8); }
         .stamp-text { transform: rotate(-15deg); text-align: center; line-height: 1.2; }
@@ -45,6 +48,7 @@ REPORT_CSS = """
         .overall-result { text-align: center; margin: 30px 0; padding: 15px; border-radius: 8px; border: 2px solid; }
         .overall-passed { background-color: #e8f5e9; border-color: #4caf50; }
         .overall-failed { background-color: #ffebee; border-color: #f44336; }
+        .overall-stopped { background-color: #f5f5f5; border-color: #777; }
         .overall-title { margin: 0; font-size: 24px; }
         @media (max-width: 768px) { body { margin: 10px; font-size: 12px; } .summary-stats { flex-direction: column; gap: 10px; } .stamp { display: none; } }
 """
@@ -53,16 +57,19 @@ REPORT_CSS = """
 class ReportService:
     def generate(self, session: TestSession) -> Path:
         session_dir = path_manager.get_report_path(session.session_id)
-        session_dir.mkdir(parents=True, exist_ok=True)
+        session_dir.mkdir(parents=True, exist_ok=False)  # 绝不写进已有报告目录
         html_path = session_dir / f"{session.session_id}.html"
         log_path = session_dir / f"{session.session_id}.log"
         html_path.write_text(self._render_html(session), encoding="utf-8")
         log_path.write_text(self._render_log(session), encoding="utf-8")
         # 结构化结果：数据看板聚合用（dashboard.py 只读它，不解析 HTML）
-        (session_dir / "result.json").write_text(
+        pending = session_dir / "result.json.tmp"
+        pending.write_text(
             json.dumps(self._result_record(session), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        pending.replace(session_dir / "result.json")
+        history_index.changed(session.session_id)
         logger.info(f"已生成测试报告: {html_path}")
         return html_path
 
@@ -95,12 +102,11 @@ class ReportService:
         skipped = session.summary.skipped
         success_rate = round((passed / total * 100) if total else 0, 1)
         total_duration = session.total_duration
-        is_passed = session.status == "passed"
-        status_text = "通过" if is_passed else "失败"
-        status_mark = "PASS" if is_passed else "FAIL"
-        stamp_class = "passed-stamp" if is_passed else "failed-stamp"
-        overall_class = "overall-passed" if is_passed else "overall-failed"
-        overall_color = "#2e7d32" if is_passed else "#d32f2f"
+        status = session.status if session.status in ("passed", "failed") else "stopped"
+        status_text = run_status_text(status)
+        status_mark, overall_color = {"passed": ("PASS", "#2e7d32"), "failed": ("FAIL", "#d32f2f"),
+                                      "stopped": ("未测完", "#555")}[status]
+        stamp_class, overall_class = f"{status}-stamp", f"overall-{status}"
         failed_summary = self._render_failed_summary(session.items)
         rows = "".join(self._render_item_row(index, item) for index, item in enumerate(session.items, start=1))
         test_time = self._parse_session_time(session.session_id) or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -199,13 +205,8 @@ class ReportService:
 
     @staticmethod
     def _parse_session_time(session_id: str) -> str:
-        parts = session_id.rsplit("_", 2)
-        if len(parts) != 3:
-            return ""
-        date_part, time_part = parts[1], parts[2]
-        if len(date_part) != 8 or len(time_part) != 6:
-            return ""
-        return f"{date_part[:4]}-{date_part[4:6]}-{date_part[6:8]} {time_part[:2]}:{time_part[2:4]}:{time_part[4:6]}"
+        stamp = session_datetime(session_id)
+        return stamp.strftime("%Y-%m-%d %H:%M:%S") if stamp else ""
 
 
 report_service = ReportService()

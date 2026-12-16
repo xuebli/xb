@@ -4,6 +4,7 @@ import ResultCell from './ResultCell.vue'
 
 const props = defineProps({
   group: { type: Object, required: true },
+  disabled: Boolean,
 })
 
 const emit = defineEmits(['toggle-standalone'])
@@ -50,7 +51,7 @@ function onToggleStandalone(item) {
           <td class="col-std">{{ item.pass_standard || '—' }}</td>
           <td class="col-standalone">
             <label class="standalone-checkbox">
-              <input type="checkbox" :checked="item.standalone" @change="onToggleStandalone(item)" />
+              <input type="checkbox" :disabled="disabled" :checked="item.standalone" @change="onToggleStandalone(item)" />
               <span class="checkmark"></span>
             </label>
           </td>

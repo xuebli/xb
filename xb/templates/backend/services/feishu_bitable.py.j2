@@ -290,14 +290,9 @@ bitable_writer = BitableWriter()
 
 def session_timestamp_ms(session_id: str) -> int | None:
     """session_id（sn_YYYYMMDD_HHMMSS）里的测试时间 → 毫秒时间戳。"""
-    from datetime import datetime
-    parts = session_id.rsplit("_", 2)
-    if len(parts) != 3 or len(parts[1]) != 8 or len(parts[2]) != 6:
-        return None
-    try:
-        return int(datetime.strptime(parts[1] + parts[2], "%Y%m%d%H%M%S").timestamp() * 1000)
-    except ValueError:
-        return None
+    from services.session_id import session_datetime
+    stamp = session_datetime(session_id)
+    return int(stamp.timestamp() * 1000) if stamp else None
 
 
 def write_test_session(session) -> bool:

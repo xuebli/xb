@@ -2,6 +2,7 @@
 
 import http.server
 import threading
+from unittest.mock import Mock
 
 import pytest
 
@@ -10,6 +11,7 @@ from xb.utils.feature_adder import (
     FEATURE_REGISTRY,
     _poll_status,
     run_add,
+    verify_startup,
     yaml_merge_missing_keys,
 )
 from xb.utils.manifest import load_or_infer
@@ -156,6 +158,17 @@ def test_all_features_stack_without_conflict(tmp_path):
 
 
 # ---------------------------------------------------------------- verify 探测
+
+
+@pytest.mark.parametrize('health,feature,ok', [(500, 200, False), (200, 500, False), (200, 404, False),
+                                            (200, 200, True), (401, 401, True)])
+def test_verify_detects_server_errors(tmp_path, monkeypatch, health, feature, ok):
+    process = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr('xb.utils.feature_adder.subprocess.run', process)
+    monkeypatch.setattr('xb.utils.feature_adder._poll_status', Mock(side_effect=[health, feature]))
+    passed, _ = verify_startup(tmp_path, '/api/factory-test/plan', Mock())
+    assert passed is ok
+    assert process.call_args.args[0][-1] == 'stop'
 
 
 def test_poll_status_live_and_404():

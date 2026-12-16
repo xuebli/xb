@@ -30,6 +30,8 @@ class TemplateEngine:
         # 输出带引号的 JSON 字符串字面量，用于 JS/JSON/Python/TOML 字符串上下文，
         # 保证显示名含引号、反斜杠时产物仍合法；中文保持原样不转 \u。
         self.env.filters["tojson"] = lambda value: json.dumps(value, ensure_ascii=False)
+        # Vue 单文件组件的脚本不能在字符串内出现字面量 </script>。
+        self.env.filters["js_string"] = lambda value: json.dumps(value, ensure_ascii=False).replace('<', r'\u003c')
 
     def render_project(
         self,
@@ -51,6 +53,8 @@ class TemplateEngine:
         # 显示名只用于窗口标题、README 等 UI 文案；包名/安装路径等技术标识
         # 一律保持 ASCII 包名，不受显示名影响。
         safe_display_name = (display_name or "").strip() or package_name.capitalize()
+        if any(ord(c) < 32 for c in safe_display_name):
+            raise ValueError("显示名称不能包含换行或控制字符，请改为一行文字。")
 
         # 端口：显式指定后端端口时，前端开发端口取 +1，避免多个生成项目
         # 同时 dev 时都抢默认 5173（Vite strictPort 会直接启动失败）。
@@ -221,6 +225,10 @@ class TemplateEngine:
                 backend_dir / "api" / "notify.py",
                 context,
             )
+        if context["enable_csv_test"] or context["enable_feishu_bitable"]:
+            self._render_template(
+                "backend/services/session_id.py.j2", services_dir / "session_id.py", context
+            )
         if context["enable_feishu_bitable"]:
             # 飞书多维表格：通用写入服务（自动建字段/附件上传/wiki 链接解析）
             self._render_template(
@@ -272,6 +280,7 @@ class TemplateEngine:
                 "commands",
                 "dashboard",
                 "definition",
+                "history_index",
                 "report",
                 "result_compare",
                 "result_presentation",
@@ -643,6 +652,8 @@ class TemplateEngine:
     def _create_root_files(self, target_dir: Path, context: Dict[str, Any]):
         self._render_template("root/pyproject.toml.j2", target_dir / "pyproject.toml", context)
         self._render_template("root/dev.py.j2", target_dir / "dev.py", context, executable=True)
+        self._render_template("root/dev_process.py.j2", target_dir / "dev_process.py", context)
+        shutil.copyfile(Path(__file__).with_name("dependency_mirrors.py"), target_dir / "dependency_mirrors.py")
         self._render_template("root/build.py.j2", target_dir / "build.py", context, executable=True)
         self._render_template("root/README.md.j2", target_dir / "README.md", context)
         self._render_template("root/LICENSE.j2", target_dir / "LICENSE", context)

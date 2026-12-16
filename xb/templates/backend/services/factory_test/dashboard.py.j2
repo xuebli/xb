@@ -5,34 +5,27 @@
 所有统计都从通用字段推导（状态/耗时/测试项），任何项目开箱即用，无需配置。
 """
 import json
-from collections.abc import Iterator
-from datetime import datetime
-
-from managers import get_logger, path_manager
 from schemas.factory_test import TestItem
+from services.session_id import session_datetime
 from .definition import TestDefinition
-
-logger = get_logger(__name__)
+from .history_index import history_index
 
 
 class DashboardService:
     """聚合历史测试结果，产出看板数据。"""
 
-    def get_dashboard(self) -> dict:
+    def get_dashboard(self, *, refresh=False) -> dict:
         stats, legacy = self._init_item_stats(TestDefinition().get_plan().items)
-        total = passed = duration_count = 0
-        duration_sum = 0.0
-        trend = []
-        for record in self._iter_records():
-            total += 1
-            if record.get("status") == "passed":
-                passed += 1
-            if duration := record.get("total_duration"):
-                duration_sum += duration
-                duration_count += 1
-            self._count_items(record, stats, legacy)
-            if len(trend) < 30:   # 仅趋势图取最近 30 次，汇总统计覆盖全部归档
-                trend.append(self._trend_point(record))
+        with history_index.read(refresh=refresh) as db:
+            total, passed, average = db.execute("SELECT count(*), coalesce(sum(status='passed'),0), "
+                "avg(nullif(duration,0)) FROM runs WHERE valid=1").fetchone()
+            trend = [self._trend_point(dict(row)) for row in db.execute(
+                'SELECT session_id,sn,status,total,passed FROM runs WHERE valid=1 ORDER BY stamp DESC,session_id DESC LIMIT 30')]
+            for category, name, command, status, n in db.execute(
+                    'SELECT category,name,command_key,status,sum(count) FROM items GROUP BY category,name,command_key,status'):
+                key = (category, name, command) if command is not None else legacy.get((category, name))
+                if key in stats:
+                    stats[key][status] += n
 
         trend.reverse()   # 图表按时间正序
         latest = trend[-1] if trend else {}
@@ -41,7 +34,7 @@ class DashboardService:
                 "total_runs": total,
                 "passed_runs": passed,
                 "pass_rate": round(passed / total * 100, 1) if total else 0.0,
-                "avg_duration": round(duration_sum / duration_count, 1) if duration_count else 0.0,
+                "avg_duration": round(average or 0.0, 1),
                 "last_status": latest.get("status", ""),
                 "last_time": latest.get("time", ""),
             },
@@ -49,51 +42,20 @@ class DashboardService:
             "item_stats": self._item_rates(stats),
         }
 
-    # ---- 数据加载 ----
-    def _iter_records(self) -> Iterator[dict]:
-        reports_dir = path_manager.get_report_path("")
-        if not reports_dir.exists():
-            return
-        # 按目录名末尾的测试时间倒序读取，避免不同 SN 的字典序打乱趋势。
-        result_files = sorted(
-            reports_dir.glob("*/result.json"),
-            key=lambda f: (self._session_datetime(f.parent.name) or datetime.min, f.parent.name),
-            reverse=True,
-        )
-        for result_file in result_files:
-            try:
-                record = json.loads(result_file.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
-                logger.warning(f"看板读不到这份测试结果，已跳过这条记录：{result_file}。错误信息：{e}")
-                continue
-            if isinstance(record, dict):
-                yield record
-
     @staticmethod
-    def _session_datetime(session_id: str) -> datetime | None:
-        parts = session_id.rsplit("_", 2)
-        if len(parts) != 3:
-            return None
-        try:
-            return datetime.strptime(parts[1] + parts[2], "%Y%m%d%H%M%S")
-        except ValueError:
-            return None
-
-    @classmethod
-    def _session_time(cls, record: dict) -> str:
-        stamp = cls._session_datetime(record.get("session_id", ""))
+    def _session_time(record: dict) -> str:
+        stamp = session_datetime(record.get("session_id", ""))
         return stamp.strftime("%m-%d %H:%M") if stamp else ""
 
     # ---- 单轮趋势点 ----
     def _trend_point(self, record: dict) -> dict:
-        summary = record.get("summary") or {}
-        total = summary.get("total", 0)
+        total = record.get("total") or 0
         return {
             "session_id": record.get("session_id", ""),
             "sn": record.get("sn", ""),
             "time": self._session_time(record),
             "status": record.get("status", ""),
-            "pass_rate": round(summary.get("passed", 0) / total * 100, 1) if total else 0.0,
+            "pass_rate": round((record.get("passed") or 0) / total * 100, 1) if total else 0.0,
         }
 
     # ---- 测试项通过率（保持 CSV 计划顺序，看板柱状图按窗口滑块浏览） ----
@@ -117,17 +79,6 @@ class DashboardService:
                 "category": label[0], "name": label[1], "passed": 0, "failed": 0, "skipped": 0,
             }
         return stats, legacy
-
-    @staticmethod
-    def _count_items(record: dict, stats: dict, legacy: dict) -> None:
-        for item in record.get("items") or []:
-            status = item.get("status")
-            if status not in ("passed", "failed", "skipped"):
-                continue
-            label = ((item.get("category") or "").strip(), (item.get("name") or "").strip())
-            key = (*label, (item["command_key"] or "").strip()) if "command_key" in item else legacy.get(label)
-            if key in stats:
-                stats[key][status] += 1
 
     @staticmethod
     def _item_rates(stats: dict) -> list[dict]:

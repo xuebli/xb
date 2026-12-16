@@ -235,13 +235,14 @@ class FeishuAuth:
         if not s:
             return None
         if time.time() > s["expires"]:
-            del self._sessions[token]
+            self.revoke(token)
             return None
         return s
 
     def revoke(self, token: str) -> None:
         self._sessions.pop(token or "", None)
         self._profiles.pop(token or "", None)
+        self._close_ws_of(token)
 
     # ---- 通讯录名片（职务/部门/邮箱等，字段取决于开放平台开通的权限） ----
     def _contact_get_user(self, user_token: str, open_id: str) -> dict:

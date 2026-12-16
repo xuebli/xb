@@ -114,8 +114,8 @@ python .\dev.py stop
 
 使用 `--terminal` 时，Windows 终端使用 PowerShell + ConPTY，支持上下箭头
 命令历史、复制粘贴、Tab 补全和 Ctrl+C；Ubuntu/Debian 使用 bash + Unix PTY。
-后端、Vite 与终端 WebSocket 默认仅允许本机访问并校验页面 Origin；
-在补齐身份认证前不要改为 `0.0.0.0` 暴露到局域网。
+
+Vite 和 FastAPI 默认监听 `0.0.0.0`。其他工位通过 `http://<主机局域网IP>:<端口>` 访问，开发时用前端端口，打包后用后端端口。是否需要登录由项目的飞书登录设置决定。
 
 Electron 二进制镜像通过 `ELECTRON_MIRROR` 环境变量注入。
 若安装过程被网络中断，生成项目的
@@ -125,14 +125,10 @@ Electron 二进制镜像通过 `ELECTRON_MIRROR` 环境变量注入。
 > **`xb init` 自动行为**：
 > - 执行 `npm install`（frontend + electron），生成 `package-lock.json`
 >   离线环境可加 `--skip-install` 跳过，稍后手动安装
->   - 生成的项目用 [nrm](https://github.com/Pana/nrm) 管理 npm 源：`xb init`
->     安装依赖前与 `build.py` 构建前都会自动 `nrm test` 测速所有内置源并切换
->     到最快的（未安装 nrm 时自动全局安装）；项目不放 `.npmrc`，npm 源完全由
->     nrm 全局管理
+>   - 已装 nrm 时，`xb init` 和 `build.py` 会测速并给这次安装选择 npm 源。未装时直接沿用当前源。
 >   - electron 约 200MB 二进制走华为云镜像下载
 >   - uv 源同样自动优化：首次依赖同步（dev.py）与后端构建（build.py -b/-a）
->     前并行实测各镜像（要求最终 HTTP 200），自动切换到最快可用源（约
->     1-6 秒，纯标准库实现，无需额外工具）
+>     前并行实测各镜像。选中的源只用于这次安装，不改电脑上的 `uv.toml` 或 `.npmrc`。
 >   - 若安装失败或超时，会打印提示但不中断项目创建，可稍后手动重试
 > - 执行 `git init` 并提交首个 commit（包含所有文件和 lock 文件）
 > - 若检测到 PyPI 有新版 xb，会询问是否先升级再创建项目

@@ -45,6 +45,7 @@ def project(tmp_path, monkeypatch):
         return module
 
     load("feishu_http", "backend/feishu_http.py")
+    load("services.session_id", "backend/services/session_id.py")
     yield target, load
     for module in reversed(loaded):
         for attr in ("_attachment_pool", "_push_pool"):
@@ -287,7 +288,6 @@ def test_factory_push_channels_run_independently(project, monkeypatch):
             TestSession=types.SimpleNamespace,
             TestSummary=types.SimpleNamespace,
         ),
-        "services.factory_test.command_executor": dict(CommandRegistry=Mock),
         "services.factory_test.definition": dict(TestDefinition=Mock),
         "services.factory_test.report": dict(report_service=Mock()),
         "services.factory_test.result_compare": dict(
@@ -301,6 +301,7 @@ def test_factory_push_channels_run_independently(project, monkeypatch):
         stub.__path__ = []
         stub.__dict__.update(attrs)
         monkeypatch.setitem(sys.modules, name, stub)
+    load("services.factory_test.command_executor", "backend/services/factory_test/command_executor.py")
     load(
         "services.factory_test.result_presentation",
         "backend/services/factory_test/result_presentation.py",

@@ -1,4 +1,5 @@
 """更新检查 API —— 版本查询、安装包下载、配置备份合并、安装执行。"""
+from threading import Lock
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -8,6 +9,7 @@ from services.updater import compare_version, release_notes_text, update_service
 
 router = APIRouter()
 logger = get_logger(__name__)
+_install_lock = Lock()
 
 
 class UpdateCheckResponse(BaseModel):
@@ -160,6 +162,15 @@ def install_update(request: UpdateInstallRequest):
 
     安装程序会替换正在运行的文件，接口返回后前端需要主动关闭应用。
     """
+    if not _install_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail='正在准备安装，请不要重复点击。')
+    try:
+        return _install_update(request)
+    finally:
+        _install_lock.release()
+
+
+def _install_update(request):
     if not path_manager.is_packaged:
         raise HTTPException(status_code=400, detail="开发模式不支持应用内更新")
 
@@ -167,11 +178,12 @@ def install_update(request: UpdateInstallRequest):
     if state.get("status") != "done" or not state.get("path"):
         raise HTTPException(status_code=400, detail="安装包尚未下载完成")
 
+    changes = []
+    config_results = []
     try:
         current_version = update_service.get_current_version()
         backup_path = update_service.create_backup(current_version)
 
-        config_results = []
         if request.apply_config:
             info, _ = update_service.fetch_update_info()
             changes = update_service.filter_config_changes(
@@ -186,22 +198,23 @@ def install_update(request: UpdateInstallRequest):
                     filenames = "、".join(
                         str(item.get("filename") or "未知文件") for item in failed
                     )
-                    raise HTTPException(
-                        status_code=500,
-                        detail=(
-                            f"配置迁移失败，已中止安装: {filenames}。"
-                            f"当前版本未替换，配置备份位于 {backup_path}"
-                        ),
-                    )
+                    raise RuntimeError(f'没能更新配置 {filenames}，已中止安装。')
 
         result = update_service.install(state["path"])
+        if not result.get('success'):
+            raise RuntimeError('没能启动安装程序。')
         return {
             **result,
             "backup_path": str(backup_path),
             "config_results": config_results,
         }
-    except HTTPException:
-        raise
     except Exception as e:
         logger.error(f"执行更新失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"执行更新失败: {str(e)}")
+        detail = f'更新失败：{e}'
+        if changes:
+            try:
+                update_service.restore_config_files(backup_path, config_results or changes)
+                detail += ' 已恢复更新前的配置。'
+            except Exception as restore_error:
+                detail += f' 自动恢复失败：{restore_error} 请从这里恢复备份：{backup_path}'
+        raise HTTPException(status_code=500, detail=detail) from e

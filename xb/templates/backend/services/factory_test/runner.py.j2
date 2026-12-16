@@ -10,12 +10,15 @@
 
 其余指令键走 commands.py 注册的 handler，返回值交给 ResultComparator 判定。
 """
+from copy import deepcopy
 from datetime import datetime
-from threading import Event
+from threading import Event, RLock
+from uuid import uuid4
 from time import monotonic, sleep
 
 from managers import get_logger
 from schemas.factory_test import TestItem, TestSession, TestSummary
+from services.session_id import new_session_id
 from .command_executor import CommandRegistry, CommandResult
 from .definition import TestDefinition
 from .report import report_service
@@ -51,6 +54,9 @@ class TestRunner:
         self._stop_requested = Event()
         self._manual_start_requested = Event()
         self._manual_failed = Event()
+        self._manual_lock = RLock()
+        self._finishing = False
+        self._revision = ""
         self.on_progress = None  # callback(session)
         self._active_items: list[TestItem] = []
         self._active_logs: list[str] = []
@@ -59,25 +65,70 @@ class TestRunner:
         self._started_at = 0.0
 
     # ---- 外部控制 ----
+    def manual_action(self, action, request):
+        """核对并消费本次确认。重测后的读数和下一项都要重新确认。"""
+        with self._manual_lock:
+            item = next((i for i in self._active_items if i.status == 'running' and i.manual_stage), None)
+            if (self._session_id != request.session_id or not self._pause_requested.is_set()
+                    or self._stop_requested.is_set() or self._finishing):
+                raise RuntimeError('这轮测试的进度已变，请查看当前步骤。')
+            if item is None and action == 'resume' and not request.item_id and not request.manual_token:
+                self.resume_current()  # 普通暂停，没有人工确认项
+                return
+            if (not item or request.item_id != item.id or not request.manual_token
+                    or request.manual_token != item.manual_token or item.manual_stage == 'retesting'):
+                raise RuntimeError('当前测试项或读数已变，请看清新结果后再确认。')
+            if action == 'start':
+                self.start_manual_current()
+            elif item.manual_stage != 'await_confirm':
+                raise RuntimeError('请先完成准备工作，再点「开始测试」。')
+            elif action == 'fail':
+                self.fail_manual_current()
+            elif action == 'resume':
+                self.resume_current()
+
     def pause_current(self) -> None:
         self._pause_requested.set()
 
     def resume_current(self) -> None:
-        self._pause_requested.clear()
+        with self._manual_lock:
+            self._check_not_retesting()
+            self._pause_requested.clear()
 
     def start_manual_current(self) -> None:
-        self._manual_start_requested.set()
+        with self._manual_lock:
+            item = next((i for i in self._active_items if i.status == "running" and i.manual_stage), None)
+            if (not item or not self._pause_requested.is_set() or self._stop_requested.is_set()
+                    or item.manual_stage not in ("await_start", "await_confirm")
+                    or self._manual_start_requested.is_set()):
+                raise RuntimeError("这项测试没有在等你点开始，请查看当前步骤。")
+            if item.manual_stage == "await_confirm":
+                if not self._command_suffix(item.command_key):
+                    raise RuntimeError("这项只需要人工观察，请直接选择结果。")
+                item.manual_stage = "retesting"
+            self._manual_start_requested.set()
+        self._notify_current()
+
+    def _check_not_retesting(self) -> None:
+        if any(i.manual_stage == "retesting" for i in self._active_items):
+            raise RuntimeError("这一项还在重测，等读到结果后再确认。")
 
     def fail_manual_current(self) -> None:
-        self._manual_failed.set()
-        self._pause_requested.clear()
+        with self._manual_lock:
+            self._check_not_retesting()
+            self._manual_failed.set()
+            self._pause_requested.clear()
 
     def stop_current(self) -> None:
-        self._stop_requested.set()
-        self._pause_requested.clear()
-        self._manual_start_requested.set()
+        with self._manual_lock:
+            if self._finishing:
+                raise RuntimeError('本轮测试已经结束，正在保存结果。')
+            self._stop_requested.set()
+            self._pause_requested.clear()
+            self._manual_start_requested.set()
 
     def reset_control(self) -> None:
+        self._finishing = False
         self._pause_requested.clear()
         self._stop_requested.clear()
         self._manual_start_requested.clear()
@@ -100,11 +151,12 @@ class TestRunner:
         logs.append(f"[{self._ts()}] {msg}")
         logger.info(msg)
 
-    def create_preview_session(self, sn: str) -> TestSession:
-        plan = self.definition.get_plan()
+    def create_preview_session(self, sn: str, *, plan=None) -> TestSession:
+        plan = plan or self.definition.get_plan()
         items = [TestItem(**item.model_dump()) for item in plan.items]
         return TestSession(
-            session_id=self._make_session_id(sn),
+            session_id=new_session_id(sn),
+            revision=getattr(plan, 'revision', ''),
             sn=sn.strip(),
             status="ready",
             summary=TestSummary(total=len(items), pending=len(items)),
@@ -112,9 +164,10 @@ class TestRunner:
             logs=["测试清单已准备好。"],
         )
 
-    def run_once(self, sn: str, notify: bool = False) -> TestSession:
+    def run_once(self, sn: str, notify: bool = False, *, session_id: str | None = None, plan=None) -> TestSession:
         sn = sn.strip()
-        plan = self.definition.get_plan()
+        plan = plan or self.definition.get_plan()
+        self._revision = getattr(plan, 'revision', '')
         all_items = [TestItem(**item.model_dump()) for item in plan.items]
         logs: list[str] = []
 
@@ -128,7 +181,7 @@ class TestRunner:
             items = all_items
 
         self._active_items, self._active_sn, self._active_logs = items, sn, logs
-        self._session_id = self._make_session_id(sn)
+        self._session_id = session_id or new_session_id(sn)
         self._started_at = monotonic()
         self._log(logs, f"开始测试。设备序列号（SN）：{sn or '未填写'}")
         self._log(logs, f"这轮共测 {len(items)} 项，按测试清单 {plan.source} 里的顺序进行。")
@@ -149,7 +202,15 @@ class TestRunner:
             self._notify_progress(sn, items, logs, passed, failed, skipped)
             item_start = monotonic()
 
-            outcome, fatal = self._execute_item(item, logs, sn)
+            if self._stop_requested.is_set():
+                outcome, fatal = 'stopped', False
+            else:
+                outcome, fatal = self._execute_item(item, logs, sn)
+            if self._stop_requested.is_set() and item.status != 'skipped':
+                outcome, fatal = 'stopped', False
+                item.status = 'skipped'
+                item.manual_stage = ''
+                item.result_message = '操作员已停止测试，本项不计入通过或失败。'
             item.duration = round(monotonic() - item_start, 2)
             if outcome == "passed":
                 passed += 1
@@ -174,6 +235,9 @@ class TestRunner:
                 skipped += self._mark_remaining_skipped(items[index:], logs)
                 break
 
+        with self._manual_lock:
+            stopped = stopped or self._stop_requested.is_set()
+            self._finishing = True
         status = get_overall_status(
             total=len(items),
             passed=passed,
@@ -192,6 +256,7 @@ class TestRunner:
                         f"跳过 {skipped} 项，共用 {total_duration:g} 秒。")
         session = TestSession(
             session_id=self._session_id,
+            revision=self._revision,
             sn=sn, status=status, summary=summary,
             items=items, logs=logs, total_duration=total_duration,
             abort_reason=abort_reason,
@@ -271,13 +336,31 @@ class TestRunner:
             if not result.ok:
                 return "failed", result.fatal
 
+        self._manual_start_requested.clear()
+        item.manual_token = uuid4().hex
         item.manual_stage = "await_confirm"
         self._manual_failed.clear()
         self._pause_requested.set()
         self._log(logs, f"请按「{item.name}」的测试方法观察设备，再点「确认通过」或「不通过」。")
         self._notify_current()
         while self._pause_requested.is_set() and not self._stop_requested.is_set():
-            sleep(0.1)
+            if not self._manual_start_requested.wait(0.1):
+                continue
+            self._manual_start_requested.clear()
+            if self._stop_requested.is_set():
+                break
+            self._log(logs, f"正在重新测试「{item.name}」。")
+            result = self._execute_command(item, actual_cmd, logs, sn)
+            if self._stop_requested.is_set():
+                break
+            if not result.ok:
+                item.manual_stage = ""
+                self._pause_requested.clear()
+                return "failed", result.fatal
+            with self._manual_lock:
+                item.manual_token = uuid4().hex
+                item.manual_stage = "await_confirm"
+            self._notify_current()
 
         item.manual_stage = ""
         if self._stop_requested.is_set():
@@ -302,6 +385,7 @@ class TestRunner:
             item.result_message = "没有填写准备好后要执行的指令。请在「编辑测试项」中补全 precheck_confirm: 后面的指令名。"
             return "failed", False
 
+        item.manual_token = uuid4().hex
         item.manual_stage = "await_start"
         self._manual_start_requested.clear()
         self._pause_requested.set()
@@ -378,10 +462,11 @@ class TestRunner:
         pending = len(items) - passed - failed - skipped
         self.on_progress(TestSession(
             session_id=self._session_id,
+            revision=self._revision,
             sn=sn, status=self.control_state(),
             summary=TestSummary(total=len(items), passed=passed, failed=failed,
                                 pending=max(pending, 0), skipped=skipped),
-            items=items, logs=list(logs),
+            items=deepcopy(items), logs=list(logs),
             total_duration=round(monotonic() - self._started_at, 2),
         ))
 
@@ -391,8 +476,3 @@ class TestRunner:
         skipped = sum(item.status == "skipped" for item in self._active_items)
         self._notify_progress(self._active_sn, self._active_items, self._active_logs,
                               passed, failed, skipped)
-
-    @staticmethod
-    def _make_session_id(sn: str) -> str:
-        safe_sn = "".join(ch for ch in sn.strip() if ch.isalnum() or ch in {"-", "_"}) or "UNKNOWN"
-        return f"{safe_sn}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"

@@ -3,7 +3,7 @@
  "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <!--
-  [[ display_name ]] 特权操作授权动作。
+  特权操作授权动作。
   由 DEB 安装脚本（postinst，root 身份）复制到
   /usr/share/polkit-1/actions/com.[[ package_name ]].privileged.policy，
   卸载时由 postrm 清理。
@@ -20,10 +20,10 @@
 -->
 <policyconfig>
   <action id="com.[[ package_name ]].privileged">
-    <description>Run [[ display_name ]] privileged operations</description>
-    <description xml:lang="zh_cn">执行 [[ display_name ]] 特权操作</description>
-    <message>[[ display_name ]] needs system privileges for this operation</message>
-    <message xml:lang="zh_cn">[[ display_name ]] 需要系统权限来执行此操作</message>
+    <description>Run [[ display_name | e ]] privileged operations</description>
+    <description xml:lang="zh_cn">执行 [[ display_name | e ]] 特权操作</description>
+    <message>[[ display_name | e ]] needs system privileges for this operation</message>
+    <message xml:lang="zh_cn">[[ display_name | e ]] 需要系统权限来执行此操作</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>

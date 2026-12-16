@@ -24,6 +24,7 @@ import DashboardView from './views/DashboardView.vue'
 // csv-test 项目没有首页：看板即首页
 const currentPage = ref([% if enable_csv_test %]'dashboard'[% else %]'home'[% endif %])
 const showIconFallback = ref(false)
+const displayName = [[ display_name | js_string ]]
 [% if enable_feishu_notify or enable_feishu_bitable %]
 // 飞书通知自测：点 🔔 弹出可编辑的测试消息（默认文案可改），验证 webhook/应用凭证配置
 const notifyOpen = ref(false)
@@ -52,9 +53,36 @@ async function testNotify(kind) {
 
 const {
   user: authUser, loaded: authLoaded, loadFailed: authLoadFailed, required: authRequired,
-  kicked, load: loadAuth, login, logout, startPoll,
+  kicked, load: loadAuth, login, logout, startPoll, feishuEnabled, canSetup,
 } = useAuth()
 const apiBase = import.meta.env.VITE_API_BASE || ''
+const setupId = ref('')
+const setupSecret = ref('')
+const setupError = ref('')
+const settingUp = ref(false)
+async function setupLogin() {
+  if (settingUp.value) return
+  settingUp.value = true
+  setupError.value = ''
+  try {
+    const response = await fetch(`${apiBase}/api/auth/setup`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ app_id: setupId.value, app_secret: setupSecret.value }),
+    })
+    if (!response.ok && response.status !== 409) {
+      const data = await response.json()
+      setupError.value = data.detail || '没能保存配置，请重试。'
+      return
+    }
+    setupSecret.value = ''
+    await loadAuth()
+    if (!feishuEnabled.value) setupError.value = '请刷新页面，查看登录配置是否已生效。'
+  } catch {
+    setupError.value = '连不上服务，请检查网络后重试。'
+  } finally {
+    settingUp.value = false
+  }
+}
 const showUserCard = ref(false)
 const profile = ref({})   // 通讯录名片（职务/部门/邮箱等，权限未开通的字段为空不显示）
 const toggleUserCard = async () => {
@@ -104,10 +132,25 @@ const openSettings = () => {
       <button v-if="authLoadFailed" class="login-btn" @click="loadAuth">重试</button>
     </div>
   </div>
+  <div v-else-if="authRequired && !authUser && !feishuEnabled" class="login-wall">
+    <form v-if="canSetup" class="login-card login-setup" @submit.prevent="setupLogin">
+      <h2>首次配置飞书登录</h2>
+      <p>在飞书开放平台打开自建应用，从「凭证与基础信息」复制下面两项。验证成功后就能登录。</p>
+      <label>应用 ID<input required v-model.trim="setupId" autocomplete="off" maxlength="512" /></label>
+      <label>应用密钥<input required v-model.trim="setupSecret" type="password" autocomplete="new-password" maxlength="512" /></label>
+      <p v-if="setupError" role="alert">{{ setupError }}</p>
+      <button class="login-btn big" :disabled="settingUp" type="submit">{{ settingUp ? '正在向飞书验证…' : '验证并保存' }}</button>
+    </form>
+    <div v-else class="login-card">
+      <h2>等待主机配置飞书登录</h2>
+      <p>请让管理员在运行程序的电脑上填写飞书应用信息。完成后再点下方按钮。</p>
+      <button class="login-btn big" @click="loadAuth">重新检查</button>
+    </div>
+  </div>
   <div v-else-if="authRequired && !authUser" class="login-wall">
     <div class="login-card">
       <div class="brand-mark"><img src="/app-icon.png" alt="" onerror="this.style.display='none'" /></div>
-      <h2>{{ kicked ? '⚠ 账号已在别处登录' : '[[ display_name ]]' }}</h2>
+      <h2>{{ kicked ? '⚠ 账号已在别处登录' : displayName }}</h2>
       <p>{{ kicked ? '本机会话已被新设备挤下线，如非本人操作请及时反馈；可重新登录（对方将被挤下线）' : '多人协作模式：请使用飞书扫码登录后继续' }}</p>
       <button class="login-btn big" @click="login">{{ kicked ? '重新登录' : '飞书登录' }}</button>
       <p class="tip">同一账号同时只能一台电脑在线，新设备登录会使旧设备自动登出</p>
@@ -134,11 +177,11 @@ const openSettings = () => {
     <header class="topbar">
       <div class="brand-block">
         <div class="brand-mark" :class="{ 'has-icon': !showIconFallback }">
-          <img v-if="!showIconFallback" src="/app-icon.png" alt="[[ display_name ]]" @error="showIconFallback = true" />
-          <span v-else>[[ display_name | first ]]</span>
+          <img v-if="!showIconFallback" src="/app-icon.png" :alt="displayName" @error="showIconFallback = true" />
+          <span v-else>{{ Array.from(displayName)[0] }}</span>
         </div>
         <div>
-          <h1>[[ display_name ]] <GitVersionBadge />[% if enable_feishu_notify or enable_feishu_bitable %] <span class="notify-msg">{{ notifyMsg }}</span>[% endif %]</h1>
+          <h1>{{ displayName }} <GitVersionBadge />[% if enable_feishu_notify or enable_feishu_bitable %] <span class="notify-msg">{{ notifyMsg }}</span>[% endif %]</h1>
           <p>AI Native · FastAPI · Electron</p>
         </div>
       </div>

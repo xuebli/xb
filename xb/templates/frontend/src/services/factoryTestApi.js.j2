@@ -8,25 +8,34 @@ async function request(path, options = {}) {
   })
   if (!resp.ok) {
     const body = await resp.json().catch(() => ({}))
-    throw new Error(body.detail || `请求失败: ${resp.status}`)
+    const error = new Error(typeof body.detail === 'string' ? body.detail : `请求失败: ${resp.status}`)
+    error.status = resp.status
+    throw error
   }
   return resp.json()
+}
+
+function control(path, session, item) {
+  return request(path, {
+    method: 'POST',
+    body: JSON.stringify({ session_id: session.session_id, item_id: item?.id || '', manual_token: item?.manual_token || '' }),
+  })
 }
 
 export const factoryTestApi = {
   getPlan: (options = {}) => request('/plan', options),
   getCurrentSession: (options = {}) => request('/current-session', options),
-  run: (sn, notify = false) => request('/run', {
+  run: (sn, revision, notify = false) => request('/run', {
     method: 'POST',
-    body: JSON.stringify({ sn, notify }),
+    body: JSON.stringify({ sn, revision, notify }),
   }),
-  stop: () => request('/stop', { method: 'POST' }),
-  pause: () => request('/pause', { method: 'POST' }),
-  resume: () => request('/resume', { method: 'POST' }),
-  startManual: () => request('/manual-start', { method: 'POST' }),
-  failManual: () => request('/fail-manual', { method: 'POST' }),
+  stop: session => control('/stop', session),
+  pause: session => control('/pause', session),
+  resume: (session, item) => control('/resume', session, item),
+  startManual: (session, item) => control('/manual-start', session, item),
+  failManual: (session, item) => control('/fail-manual', session, item),
   getTestDataList: () => request('/test-data'),
-  getDashboard: () => request('/dashboard'),
+  getDashboard: (refresh = false) => request(refresh ? '/dashboard?refresh=true' : '/dashboard'),
   getRecords: (params = {}) => {
     const qs = new URLSearchParams(
       Object.fromEntries(Object.entries(params).filter(([, v]) => v))
@@ -39,6 +48,6 @@ export const factoryTestApi = {
   }),
   getTestDataDetail: (sessionId) => request(`/test-data/${encodeURIComponent(sessionId)}`),
   getTestCsv: () => request('/test-csv'),
-  saveTestCsv: (rows) => request('/test-csv', { method: 'PUT', body: JSON.stringify({ rows }) }),
-  updateItemStandalone: (itemId, standalone) => request(`/item-standalone?item_id=${encodeURIComponent(itemId)}&standalone=${standalone}`, { method: 'PUT' }),
+  saveTestCsv: (rows, revision) => request('/test-csv', { method: 'PUT', body: JSON.stringify({ rows, revision }) }),
+  updateItemStandalone: (itemId, standalone, revision) => request(`/item-standalone?${new URLSearchParams({ item_id: itemId, standalone, revision })}`, { method: 'PUT' }),
 }

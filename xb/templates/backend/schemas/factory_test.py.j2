@@ -15,6 +15,7 @@ class TestItem(BaseModel):
     standalone: bool = False  # 是否单独测试
     status: str = "pending"  # pending / running / passed / failed / skipped
     manual_stage: str = ""  # ""/await_start/await_confirm，人工确认类指令使用
+    manual_token: str = ""  # 每次等人操作时生成，旧页面不能确认新读数
     actual_value: str = ""
     result_message: str = ""
     duration: float = 0.0  # 耗时（秒）
@@ -28,6 +29,7 @@ class TestGroup(BaseModel):
 
 
 class TestPlan(BaseModel):
+    revision: str
     board_name: str
     source: str
     total_items: int
@@ -45,6 +47,7 @@ class TestSummary(BaseModel):
 
 class TestSession(BaseModel):
     session_id: str
+    revision: str = ""
     sn: str
     status: str  # ready / running / paused / stopping / stopped / passed / failed
     summary: TestSummary
@@ -55,16 +58,28 @@ class TestSession(BaseModel):
 
 
 class TestRunRequest(BaseModel):
+    revision: str | None = None
     sn: str = Field(default="", max_length=64)
     notify: bool = False  # 是否发送飞书群通知（--feishu-notify 项目，前端勾选框）
 
 
+class SessionAction(BaseModel):
+    session_id: str = Field(min_length=1)
+
+
+class ManualAction(SessionAction):
+    item_id: str
+    manual_token: str
+
+
 class TestCsvData(BaseModel):
+    revision: str
     headers: list[str]
     rows: list[dict[str, str]]
 
 
 class TestCsvSaveRequest(BaseModel):
+    revision: str = Field(min_length=1)
     rows: list[dict[str, str]]
 
 

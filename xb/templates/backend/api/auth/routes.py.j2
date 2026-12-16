@@ -4,15 +4,70 @@
 接口强制鉴权待多人并发改造时统一接入。
 """
 import urllib.parse
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
 
+import yaml
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
+from api import is_local_client, is_local_origin
 from managers import get_logger, path_manager
-from services.auth import feishu_auth, COOKIE_NAME
+from managers.secret_obfuscator import obfuscate
+from managers.yaml_comments import dump_yaml_with_labels, parse_yaml_labels
+from services.auth import feishu_auth, COOKIE_NAME, APP_TOKEN_PATH
 
 logger = get_logger(__name__)
 router = APIRouter()
+_setup_lock = Lock()
+
+
+def _on_host(request: Request) -> bool:
+    peer = request.client.host if request.client else None
+    return is_local_client(peer, request.headers.get('x-forwarded-for'))
+
+
+@router.post('/setup', summary='在主机上首次配置飞书登录')
+def setup_login(request: Request, payload: dict):
+    # 登录前只允许主机页面初始化两个字段，业务接口和完整设置页继续要求登录。
+    origin = request.headers.get('origin')
+    if not (_on_host(request) and is_local_origin(origin) and is_local_client(urllib.parse.urlparse(origin).hostname)):
+        raise HTTPException(status_code=403, detail='请在运行程序的电脑上完成首次配置。')
+    if set(payload) != {'app_id', 'app_secret'} or not all(
+            isinstance(v, str) and 0 < len(v.strip()) <= 512 for v in payload.values()):
+        raise HTTPException(status_code=400, detail='请填写飞书应用 ID 和应用密钥。')
+    credentials = {k: v.strip() for k, v in payload.items()}
+    with _setup_lock:
+        path_manager.reload_config('secrets.yaml')
+        if not feishu_auth.required or feishu_auth.enabled:
+            raise HTTPException(status_code=409, detail='首次配置已经完成，请刷新后登录。')
+        try:
+            result = feishu_auth._post(f'{feishu_auth.base_url}{APP_TOKEN_PATH}', credentials)
+        except Exception:
+            raise HTTPException(status_code=400, detail='飞书没有确认这组凭证。请检查应用 ID、密钥和网络，再试一次。') from None
+        if not result.get('app_access_token'):
+            raise HTTPException(status_code=400, detail='飞书未接受这组凭证，请核对后重试。')
+        path = path_manager.get_config_path('secrets.yaml')
+        try:
+            doc = yaml.safe_load(path.read_text(encoding='utf-8')) if path.exists() else {}
+            if doc is None:
+                doc = {}
+            if not isinstance(doc, dict) or not isinstance(doc.setdefault('feishu', {}), dict):
+                raise ValueError('配置格式不正确')
+            doc['feishu'].update(app_id=credentials['app_id'], app_secret=obfuscate(credentials['app_secret']))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(dir=path.parent, delete=False) as fp:
+                temp = Path(fp.name)
+            try:
+                dump_yaml_with_labels(doc, parse_yaml_labels(path), temp)
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+        except (OSError, ValueError, yaml.YAMLError):
+            raise HTTPException(status_code=500, detail='没能保存飞书配置。请检查 secrets.yaml 的格式和写入权限。') from None
+        path_manager.reload_config('secrets.yaml')
+    return {'ok': True}
 
 
 def _browser_host(request: Request) -> str:
@@ -150,6 +205,8 @@ async function forceLogin() {{
 async def me(request: Request):
     user = _current_user(request)
     base = {"required": feishu_auth.required, "feishu_enabled": feishu_auth.enabled}
+    if base['required'] and not base['feishu_enabled']:
+        base['can_setup'] = _on_host(request)
     if not user:
         return {"logged_in": False, "user": None, **base}
     # 头像不直接给 URL（https 页面引 http 图会被混合内容拦截），前端走 /avatar 代理

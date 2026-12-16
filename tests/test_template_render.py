@@ -174,14 +174,6 @@ def test_feishu_auth_template(tmp_path):
     style = (target / "frontend" / "src" / "style.css").read_text(encoding="utf-8")
     assert ".login-wall" in style
 
-    # dev 启动打开真实局域网 IP（所有项目）；后端生产监听仅飞书登录项目放开局域网
-    vite = (target / "frontend" / "vite.config.js").read_text(encoding="utf-8")
-    assert "host: '0.0.0.0'" in vite
-    assert "getLocalIP()" in vite
-    assert "open: `http://127.0.0.1" not in vite
-    main = (target / "backend" / "main.py").read_text(encoding="utf-8")
-    assert 'host="0.0.0.0"' in main
-
     # 部署文档恢复飞书白名单条目；前提条件文档随开关分发且端口已渲染
     doc = (target / "docs" / "服务器部署说明.md").read_text(encoding="utf-8")
     assert "/api/auth/feishu/callback" in doc
@@ -205,12 +197,6 @@ def test_feishu_auth_template(tmp_path):
     plain_doc = (plain / "docs" / "服务器部署说明.md").read_text(encoding="utf-8")
     assert "feishu" not in plain_doc
     assert not (plain / "docs" / "飞书登录说明.md").exists()
-
-    # 未启用时：vite 与后端生产监听同样放开局域网（全项目一致）
-    plain_vite = (plain / "frontend" / "vite.config.js").read_text(encoding="utf-8")
-    assert "host: '0.0.0.0'" in plain_vite
-    assert "getLocalIP()" in plain_vite
-    assert 'host="0.0.0.0"' in plain_main
 
 
 def test_version_manager_syncs_uv_lock(tmp_path):
@@ -436,30 +422,35 @@ def test_render_project_main_py_switches(tmp_path):
     assert "sudoers_manager" not in main_full
 
 
-def test_network_defaults_lan_ready(tmp_path):
-    """前后端默认监听局域网（无头服务/多人协作入口即 局域网IP:端口）；
-    安全防护靠 CORS 来源白名单与终端 WS origin 校验，而非绑定地址。"""
-    target = _render(tmp_path, True, True)
+@pytest.mark.parametrize("with_auth", [False, True])
+def test_network_defaults_lan_ready(tmp_path, monkeypatch, with_auth):
+    """无论是否启用飞书登录，前后端都直接监听所有 IPv4 网卡。"""
+    target = _render(tmp_path, True, True, enable_feishu_auth=with_auth)
 
     main_py = (target / "backend" / "main.py").read_text(encoding="utf-8")
     assert 'host="0.0.0.0"' in main_py
+    assert "share_lan" not in (target / "configs/global_config.yaml").read_text(encoding="utf-8")
     assert "allow_origins=get_local_origins()" in main_py
     assert 'allow_origins=["*"]' not in main_py
 
     vite = (target / "frontend" / "vite.config.js").read_text(encoding="utf-8")
     assert "host: '0.0.0.0'" in vite
-    assert "getLocalIP()" in vite
-    assert "127.0.0.1:${VITE_DEV_PORT}" not in vite
+    assert "open: `http://${getLocalIP()}:${VITE_DEV_PORT}`" in vite
 
     terminal = (target / "backend" / "api" / "terminal" / "routes.py").read_text(encoding="utf-8")
     assert 'is_local_origin(websocket.headers.get("origin"))' in terminal
     assert "code=1008" in terminal
 
-    # 终端 WS origin 白名单必须放行业内网网段：页面经局域网 IP 打开时
-    # origin 是 http://<内网IP>:<端口>，只认 127.0.0.1/localhost 会被 1008 拒连
-    api_init = (target / "backend" / "api" / "__init__.py").read_text(encoding="utf-8")
-    assert "_is_local_or_lan_host" in api_init
-    assert "ip.is_loopback or ip.is_private or ip.is_link_local" in api_init
+    manager = SimpleNamespace(get_config_value=lambda key, default: default)
+    monkeypatch.setitem(sys.modules, "managers", SimpleNamespace(path_manager=manager))
+    monkeypatch.setitem(sys.modules, "fastapi", SimpleNamespace(APIRouter=lambda: None))
+    api = runpy.run_path(str(target / "backend/api/__init__.py"))
+    assert api["is_local_origin"]("http://127.0.0.1:8000")
+    assert api["is_local_origin"]("http://192.168.1.42:8000")
+    assert api["is_local_origin"]("http://192.168.1.42:5173")
+    assert not api["is_local_origin"]("http://192.168.1.42:9999")
+    if with_auth:
+        assert terminal.index("feishu_auth.get_user") < terminal.index("await websocket.accept()")
 
 
 def test_terminal_ssh_mode(tmp_path):
@@ -739,6 +730,17 @@ def test_display_name_with_quotes_and_chinese(tmp_path):
 
     # README 标题使用显示名
     assert f"# {display_name}" in (target / "README.md").read_text(encoding="utf-8")
+
+
+def test_quoted_station_name_in_csv_app(tmp_path):
+    display_name = '''工位 "A" & B's <demo> -- {{v}}'''
+    target = _render(tmp_path, False, False, display_name=display_name, enable_csv_test=True, enable_feishu_auth=True)
+    source = target / 'backend/services/factory_test/definition.py'
+    compile(source.read_text(encoding='utf-8'), str(source), 'exec')
+    policy = ET.parse(target / 'electron/resources/polkit/privileged.policy')
+    assert display_name in policy.findtext('action/description')
+    app = (target / 'frontend/src/App.vue').read_text(encoding='utf-8')
+    assert json.loads(re.search(r'const displayName = (.+)', app)[1]) == display_name
 
 
 def test_web_version_manager_requires_session_token(tmp_path):

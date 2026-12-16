@@ -639,6 +639,15 @@ code {
 .login-card p { color: var(--muted); font-size: 13px; margin: 6px 0; }
 .login-card .tip { font-size: 11px; margin-top: 14px; }
 .login-btn.big { font-size: 15px; padding: 12px 36px; margin-top: 12px; }
+.login-setup { text-align: left; width: min(92vw, 440px); max-width: none; padding: clamp(20px, 5vw, 36px); }
+.login-setup p { font-size: 14px; color: var(--text); line-height: 1.65; overflow-wrap: anywhere; }
+.login-setup label { display: grid; gap: 6px; margin-top: 18px; color: var(--text-h); font-size: 14px; }
+.login-setup input { min-width: 0; border: 1px solid var(--border-strong); border-radius: 8px; padding: 10px; font-size: 16px; background: var(--bg); color: var(--text-h); }
+.login-setup :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.login-setup [role="alert"] { color: #b42318; }
+[data-theme='dark'] .login-setup [role="alert"] { color: #fda29b; }
+.login-setup .login-btn { background: var(--accent-dark); width: 100%; margin-top: 22px; }
+.login-setup .login-btn:disabled { cursor: wait; opacity: .75; }
 /* === 个人信息卡片（点头像弹出） === */
 .user-menu { position: relative; }
 .user-card-mask { position: fixed; inset: 0; z-index: 999; }

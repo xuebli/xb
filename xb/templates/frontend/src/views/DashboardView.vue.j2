@@ -113,10 +113,11 @@ const deleteSelected = async () => {
 
 const statusText = (s) => ({ passed: 'PASS', failed: 'FAIL', stopped: '中断' }[s] || s || '-')
 
-const load = async () => {
+const load = async (refresh = false) => {
   loading.value = true
   try {
-    data.value = await factoryTestApi.getDashboard()
+    data.value = await factoryTestApi.getDashboard(refresh)
+    if (refresh) await loadRecords()
   } catch (err) {
     alert(`读取看板数据失败: ${err.message}`)
     console.error(err)
@@ -137,7 +138,7 @@ onMounted(() => { load(); loadRecords() })
             <p>聚合历次测试结果：通过率趋势、易失败项定位</p>
           </div>
           <div class="header-actions">
-            <button class="btn" type="button" :disabled="loading" @click="load">刷新</button>
+            <button class="btn" type="button" :disabled="loading" @click="load(true)">刷新</button>
           </div>
         </header>
 

@@ -26,7 +26,7 @@ from app_version import APP_VERSION
 from managers import get_logger, path_manager, privileged_manager, secret_obfuscator
 from managers.yaml_comments import parse_yaml_labels
 from services.feishu_client import feishu_client
-from services.list_migration import merge_list_items, same_value, save_merged_yaml
+from services.list_migration import atomic_target, merge_list_items, same_value, save_merged_yaml
 
 logger = get_logger(__name__)
 
@@ -379,9 +379,9 @@ class UpdateService:
         """
         config_dir = self.get_config_dir()
         backup_dir = self.get_backup_dir()
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         backup_path = backup_dir / f"{version}_{timestamp}"
-        backup_path.mkdir(parents=True, exist_ok=True)
+        backup_path.mkdir(parents=True, exist_ok=False)
 
         count = 0
         for src in config_dir.rglob("*"):
@@ -399,6 +399,35 @@ class UpdateService:
         logger.info(f"配置备份完成({count} 个文件): {backup_path}")
         return backup_path
 
+    def restore_config_files(self, backup: Path, changes: list[dict]) -> None:
+        """只恢复这次迁移涉及的文件，包括原来的 .bak；撤回本次新建的配置。"""
+        root = self.get_config_dir().resolve()
+        if not backup.is_dir() or backup.resolve().parent != self.get_backup_dir().resolve():
+            raise RuntimeError('找不到本次更新前的配置备份。')
+        names = set()
+        for change in changes:
+            name = change.get('filename')
+            if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9._-]+', name) and name not in ('.', '..'):
+                names.update((name, name + '.bak'))
+        failed = []
+        for name in sorted(names):
+            saved, destination = backup / name, root / name
+            try:
+                if destination.is_symlink() or saved.is_symlink():
+                    raise OSError('配置文件是链接，不能直接替换。')
+                if saved.is_file():
+                    with atomic_target(destination) as temp:
+                        shutil.copy2(saved, temp)
+                else:
+                    destination.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.error(f'未能恢复配置 {name}：{exc}')
+                failed.append(name)
+            finally:
+                path_manager.reload_config(name)
+        if failed:
+            raise RuntimeError(f'这些配置没能恢复：{"、".join(failed)}。')
+
     def apply_config_changes(self, changes: list[dict]) -> list[dict]:
         """按顺序应用配置变更，返回每项的处理结果。"""
         results = []
@@ -410,6 +439,8 @@ class UpdateService:
             except Exception as e:
                 logger.error(f"应用配置变更失败: {filename} - {e}", exc_info=True)
                 results.append({"filename": filename, "success": False, "error": str(e)})
+            if not results[-1]['success']:
+                break
         # 精确失效本次成功变更的文件缓存；不要全清，避免无端废掉其他文件缓存。
         for item in results:
             if item.get("success") and item.get("filename"):

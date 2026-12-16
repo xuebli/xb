@@ -1,0 +1,24 @@
+"""测试记录编号：新记录能区分同一秒的多次测试，旧记录仍能读出时间。"""
+import re
+from datetime import datetime
+from uuid import uuid4
+
+
+def new_session_id(sn: str) -> str:
+    safe = ''.join(c for c in sn.strip() if c.isalnum() or c in '-_') or 'UNKNOWN'
+    safe = safe.encode('utf-8')[:190].decode('utf-8', errors='ignore')
+    return f'{safe}_{datetime.now():%Y%m%d_%H%M%S.%f}-{uuid4().hex}'
+
+
+def session_datetime(session_id: str) -> datetime | None:
+    parts = session_id.rsplit('_', 2)
+    if len(parts) != 3:
+        return None
+    stamp = parts[1] + parts[2]
+    match = re.fullmatch(r'(\d{14})(?:\.(\d{6})-[0-9a-f]{32})?', stamp)
+    if not match:
+        return None
+    try:
+        return datetime.strptime(match[1], '%Y%m%d%H%M%S').replace(microsecond=int(match[2] or 0))
+    except ValueError:
+        return None

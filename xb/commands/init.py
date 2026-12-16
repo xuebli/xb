@@ -4,7 +4,6 @@ xb init 命令实现
 """
 
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +18,7 @@ from rich.prompt import Confirm
 from .. import __version__
 from ..utils.click_helpers import HELP_CONTEXT, ChineseHelpCommand
 from ..utils.config_form import run_config_form
+from ..utils.dependency_mirrors import npm_mirror_env
 from ..utils.manifest import save_manifest
 from ..utils.template_engine import TemplateEngine
 from ..utils.validators import validate_package_name
@@ -26,9 +26,6 @@ from ..utils.version_check import get_latest_if_newer
 from .upgrade import install_upgrade
 
 console = Console()
-
-# nrm 未装时无法用 nrm 测速切源（先有鸡还是先有蛋），安装 nrm 本身直接走 npmmirror
-NPM_INSTALL_REGISTRY = "https://registry.npmmirror.com"
 
 
 def _prompt_upgrade_before_init() -> None:
@@ -170,69 +167,6 @@ def replace_existing_project(staging_dir: Path, target_dir: Path) -> None:
     except OSError as e:
         # 新项目已经安全就位；旧版清理失败不应把创建流程判为失败。
         console.print(f"[yellow]⚠[/yellow]  旧项目备份清理失败，可手动删除 {backup_parent}: {e}")
-
-
-def _pick_fastest_from_nrm_output(output: str) -> tuple[str, int | None]:
-    """解析 `nrm test` 输出，返回 (最快源名, 毫秒)；无可用源返回 ("", None)。
-
-    输出形如 "  huawei ------- 96 ms"，不可用源带 "(Fetch error ...)" 标记。
-    """
-    best_name, best_ms = "", None
-    for line in output.splitlines():
-        match = re.match(r"^\s*\*?\s*(\S+)\s+-+\s+(\d+)\s+ms\b(.*)$", line)
-        if not match or "Fetch error" in match.group(3):
-            continue
-        elapsed = int(match.group(2))
-        if best_ms is None or elapsed < best_ms:
-            best_name, best_ms = match.group(1), elapsed
-    return best_name, best_ms
-
-
-def nrm_speedtest(console: Console, npm_command: str) -> None:
-    """npm install 前用 nrm 测速所有内置源并自动切换到最快的源。
-
-    - 未安装 nrm 时自动全局安装（npm install -g nrm）
-    - nrm use 修改全局 npm 配置（~/.npmrc），对本机所有项目生效
-    - 任何失败只告警，不阻塞项目创建（沿用当前源继续安装）
-    """
-    nrm_command = "nrm.cmd" if os.name == "nt" and shutil.which("nrm.cmd") else "nrm"
-    try:
-        if not shutil.which(nrm_command):
-            console.print(
-                "[dim]未检测到 nrm，自动安装（npm install -g nrm，走 npmmirror 镜像）...[/dim]"
-            )
-            subprocess.run(
-                [npm_command, "install", "-g", "nrm", "--registry", NPM_INSTALL_REGISTRY],
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=True,
-            )
-
-        console.print("[dim]正在测速 npm 镜像源（nrm test）...[/dim]")
-        result = subprocess.run(
-            [nrm_command, "test"],
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=True,
-        )
-    except Exception as e:
-        console.print(f"[yellow]⚠[/yellow]  nrm 测速不可用（沿用当前 npm 源）: {e}")
-        return
-
-    best_name, best_ms = _pick_fastest_from_nrm_output(result.stdout)
-    if not best_name:
-        console.print("[yellow]⚠[/yellow]  nrm 测速无可用结果（沿用当前 npm 源）")
-        return
-
-    console.print(
-        f"[green]✓[/green] 最快 npm 源: [cyan]{best_name}[/cyan]（{best_ms} ms），切换中..."
-    )
-    try:
-        subprocess.run([nrm_command, "use", best_name], capture_output=True, text=True, check=True)
-    except Exception as e:
-        console.print(f"[yellow]⚠[/yellow]  切换 npm 源失败（沿用当前源）: {e}")
 
 
 class XbGroup(click.Group):
@@ -485,7 +419,7 @@ def init_command(
     if feishu_auth:
         console.print(
             "[cyan]ℹ[/cyan] 已启用 --feishu-auth：飞书 OAuth 登录 + 单会话制，"
-            "凭证在设置页填 feishu.app_id/app_secret，"
+            "首次启动请在主机的登录页填写应用 ID 和应用密钥，"
             "飞书后台需开通「网页应用」并配置回调白名单"
         )
     if feishu_notify:
@@ -528,7 +462,7 @@ def init_command(
         )
 
         # 安装前端和 Electron 依赖（生成 package-lock.json 纳入首次 commit）
-        # npm 源由 nrm 全局管理；--no-audit/--no-fund 减少安装期网络请求
+        # --no-audit/--no-fund 减少安装期网络请求
         # electron 需下载约 200MB 二进制，超时给足 10 分钟
         if skip_install:
             console.print(
@@ -538,14 +472,14 @@ def init_command(
         elif shutil.which("npm"):
             # Windows 上 npm 通常是 npm.cmd，CreateProcess 不能可靠地直接解析裸 npm。
             npm_command = "npm.cmd" if os.name == "nt" and shutil.which("npm.cmd") else "npm"
-            # 安装前测速切换最快 npm 源（nrm 缺失时自动安装；失败不阻塞创建）
-            nrm_speedtest(console, npm_command)
+            registry = npm_mirror_env()
             for sub in ("frontend", "electron"):
                 sub_dir = work_dir / sub
                 if (sub_dir / "package.json").exists():
                     console.print(f"[green]→[/green] 正在安装 {sub} 依赖 ...")
                     try:
                         environment = os.environ.copy()
+                        environment.update(registry)
                         if sub == "electron":
                             environment.update(
                                 {

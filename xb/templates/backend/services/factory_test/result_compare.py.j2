@@ -9,6 +9,25 @@
 """
 import re
 from dataclasses import dataclass
+from decimal import Decimal, DecimalException
+
+
+_NUMBER = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
+_UNIT = r"[a-zA-ZµμΩ%℃°/]*"
+_RULE = re.compile(rf"(?:(?P<op>[<>]=?)\s*(?P<limit>{_NUMBER})|(?P<low>{_NUMBER})\s*~\s*(?P<high>{_NUMBER}))\s*(?P<unit>{_UNIT})")
+# 中文标签可以紧接数字；不能跳过负号或截取通道标识中的数字。
+_READING = re.compile(rf"(?<![0-9A-Za-z_.+-])({_NUMBER})[ \t]*({_UNIT})")
+# 单位 → (物理量, 相对基本单位的十进制指数)。m 和 M 不可混用。
+_UNITS = {
+    prefix + base: (base, power)
+    for base in ("V", "A", "W", "Ω", "Hz", "s", "F")
+    for prefix, power in (("", 0), ("m", -3), ("u", -6), ("n", -9), ("k", 3), ("M", 6))
+}
+_UNITS.update({"%": ("%", 0), "℃": ("℃", 0), "°C": ("℃", 0), "°": ("°", 0)})
+
+
+def _unit(text: str):
+    return _UNITS.get(text.replace("µ", "u").replace("μ", "u").replace("ohm", "Ω"))
 
 
 @dataclass(slots=True)
@@ -40,40 +59,68 @@ class ResultComparator:
                 return CompareResult(True, "这项只要求有回复，已经收到了。")
             return CompareResult(False, "这项需要有回复，但没有读到任何内容。")
 
-        if self._looks_like_range(standard):
-            return self._compare_range(standard=standard, response=response)
+        rule = _RULE.fullmatch(standard)
+        if rule:
+            try:
+                return self._compare_reading(rule, response)
+            except DecimalException:
+                return CompareResult(False, "读数超出了可比较的范围，请核对设备回复。")
+        if standard.startswith(("<", ">")) or re.match(rf"{_NUMBER}\s*~", standard):
+            return CompareResult(False, f"看不懂通过标准「{standard}」，请检查数字和单位。")
 
-        parts = [p.strip() for p in standard.replace("{sn}", sn.strip()).split(self.STANDARD_SEPARATOR) if p.strip()]
-        missing = [part for part in parts if part not in response]
+        sn = sn.strip()
+        if "{sn}" in standard and not sn:
+            return CompareResult(False, "这项需要核对序列号，请扫码或填写 SN 后重新测试。")
+        parts = [p.strip() for p in standard.split(self.STANDARD_SEPARATOR) if p.strip()]
+        if not parts:
+            return CompareResult(False, "通过标准里只有分隔符，请填写要核对的内容。")
+        missing = []
+        for part in parts:
+            if "{sn}" in part:
+                # 扫码内容当作一个完整的值；不能把 X010 或 X01-B 当作 X01。
+                token = rf"(?<![\w./-]){re.escape(sn)}(?![\w./-])"
+                if not re.search(token.join(map(re.escape, part.split("{sn}"))), response):
+                    return CompareResult(False, f"回复里的序列号与填写的「{sn}」不一致，请核对后重测。")
+            elif part not in response:
+                missing.append(part)
         if not missing:
             return CompareResult(True, "回复符合测试清单里的文字要求。")
         return CompareResult(False, f"回复里缺少测试清单要求的内容：{'、'.join(missing)}。")
 
     @staticmethod
-    def _looks_like_range(standard: str) -> bool:
-        return bool(re.fullmatch(r"([<>]=?\s*)?-?\d+(\.\d+)?\s*([~\-]\s*-?\d+(\.\d+)?)?\s*[A-Za-z%℃°/]*", standard)
-                    and ("~" in standard or standard.strip().startswith(("<", ">", "<=", ">="))))
-
-    @staticmethod
-    def _compare_range(*, standard: str, response: str) -> CompareResult:
-        # 响应可能带通道标识，例如“5V=5167mV”；取最后一个数值，避免把“5V”误当成测量值。
-        value_matches = re.findall(r"-?\d+(?:\.\d+)?", response)
-        if not value_matches:
-            return CompareResult(False, f"要求是 {standard}，但回复里没有可以比较的数字。")
-        value = float(value_matches[-1])
-
-        threshold_match = re.match(r"([<>]=?)\s*(-?\d+(?:\.\d+)?)", standard)
-        if threshold_match:
-            op, threshold = threshold_match.group(1), float(threshold_match.group(2))
+    def _compare_reading(rule: re.Match, response: str) -> CompareResult:
+        standard, unit = rule[0], rule['unit']
+        target = _unit(unit)
+        if unit and not target:
+            return CompareResult(False, f"暂时不能换算「{unit}」，请核对通过标准里的单位。")
+        readings = []
+        response = response.replace('−', '-').replace('－', '-')
+        for match in _READING.finditer(response):
+            # 5V=5167mV 中等号前的是通道名。不要把它当作测量值。
+            if response[match.end():].lstrip().startswith(('=', ':', '：')):
+                continue
+            raw, suffix = match.groups()
+            source = _unit(suffix)
+            if target and (not source or target[0] != source[0]):
+                continue
+            readings.append((Decimal(raw), source))
+        if not target and len(readings) > 1:
+            # 旧清单常省略单位，设备在读数后附加耗时，例如 2.8 V (12 ms)。
+            readings = [(v, u) for v, u in readings if not u or u[0] != 's']
+        if len(readings) != 1:
+            return CompareResult(False, f"要求是 {standard}，回复里找不到唯一对应的读数，请检查数字和单位。")
+        value, source = readings[0]
+        if target:
+            value = value.scaleb(source[1] - target[1])
+        measured = f"{value:g} {unit}".rstrip()
+        op = rule['op']
+        if op:
+            threshold = Decimal(rule['limit'])
             passed = {"<": value < threshold, "<=": value <= threshold,
                       ">": value > threshold, ">=": value >= threshold}[op]
             requirement = {"<": "小于", "<=": "不超过", ">": "大于", ">=": "至少为"}[op]
-            return CompareResult(passed, f"测到 {value:g}，要求{requirement} {standard[len(op):].strip()}。")
+            return CompareResult(passed, f"测到 {measured}，要求{requirement} {standard[len(op):].strip()}。")
 
-        between_match = re.match(r"(-?\d+(?:\.\d+)?)\s*~\s*(-?\d+(?:\.\d+)?)", standard)
-        if between_match:
-            low, high = float(between_match.group(1)), float(between_match.group(2))
-            passed = min(low, high) <= value <= max(low, high)
-            return CompareResult(passed, f"测到 {value:g}，要求在 {standard.replace('~', ' 到 ')} 之间（含两端）。")
-
-        return CompareResult(False, f"看不懂测试清单里填的范围「{standard}」，请在「编辑测试项」里检查通过标准。")
+        low, high = Decimal(rule['low']), Decimal(rule['high'])
+        passed = min(low, high) <= value <= max(low, high)
+        return CompareResult(passed, f"测到 {measured}，要求在 {standard.replace('~', ' 到 ')} 之间（含两端）。")

@@ -15,6 +15,7 @@ const notifyFeishu = ref(localStorage.getItem('factory-test-notify') === '1')
 watch(notifyFeishu, (v) => localStorage.setItem('factory-test-notify', v ? '1' : '0'))
 [% endif %]
 const loading = ref(false)
+const startingManual = ref(false)
 const csvEditorRef = ref(null)
 let pollTimer = null
 let pollController = null
@@ -44,16 +45,22 @@ const groups = computed(() => {
 })
 
 async function toggleStandalone(item) {
+  if (loading.value || isActive.value) return
+  loading.value = true
   // 多选模式：勾选几项测几项，互不影响
   const oldValue = item.standalone
   const newValue = !oldValue
   item.standalone = newValue
 
   try {
-    await factoryTestApi.updateItemStandalone(item.id, newValue)
+    const saved = await factoryTestApi.updateItemStandalone(item.id, newValue, session.value.revision)
+    session.value.revision = saved.revision
   } catch (e) {
-    console.error('保存单独测试状态失败:', e)
     item.standalone = oldValue
+    alert(`没能保存勾选项：${e.message}`)
+    if (e.status === 409) await loadPlanPreview()
+  } finally {
+    loading.value = false
   }
 }
 
@@ -76,12 +83,13 @@ const resultBanner = computed(() => {
 async function startTest() {
   loading.value = true
   try {
-    const current = await factoryTestApi.run(sn.value.trim()[% if enable_feishu_notify or enable_feishu_bitable %], notifyFeishu.value[% endif %])
+    const current = await factoryTestApi.run(sn.value.trim(), session.value.revision[% if enable_feishu_notify or enable_feishu_bitable %], notifyFeishu.value[% endif %])
     if (unmounted) return
     session.value = current
     startPolling()
   } catch (e) {
     alert(`启动测试失败: ${e.message}`)
+    if (e.status === 409) await loadPlanPreview()
     console.error(e)
   } finally {
     loading.value = false
@@ -90,37 +98,24 @@ async function startTest() {
 
 async function stopTest() {
   try {
-    session.value = await factoryTestApi.stop()
+    session.value = await factoryTestApi.stop(session.value)
   } catch (e) {
     alert(`停止失败: ${e.message}`)
     console.error(e)
   }
 }
 
-async function startManual() {
+async function manualAction(action) {
+  if (startingManual.value || !currentManualItem.value) return
+  startingManual.value = true
+  stopPolling()
   try {
-    session.value = await factoryTestApi.startManual()
+    session.value = await action(session.value, currentManualItem.value)
   } catch (e) {
-    alert(`开始测试失败: ${e.message}`)
-    console.error(e)
-  }
-}
-
-async function confirmManual() {
-  try {
-    session.value = await factoryTestApi.resume()
-  } catch (e) {
-    alert(`操作失败: ${e.message}`)
-    console.error(e)
-  }
-}
-
-async function rejectManual() {
-  try {
-    session.value = await factoryTestApi.failManual()
-  } catch (e) {
-    alert(`操作失败: ${e.message}`)
-    console.error(e)
+    alert(e.message)
+  } finally {
+    startingManual.value = false
+    if (!unmounted) startPolling()
   }
 }
 
@@ -167,6 +162,7 @@ async function loadPlanPreview() {
   if (unmounted) return
   session.value = {
     status: 'ready',
+    revision: plan.revision,
     summary: { total: plan.total_items, passed: 0, failed: 0, pending: plan.total_items, skipped: 0 },
     items: plan.items,
     logs: [],
@@ -209,7 +205,7 @@ onBeforeUnmount(() => {
       <input
         v-model="sn"
         class="sn-input"
-        placeholder="板卡序列号 SN（可扫码枪录入，可留空）"
+        placeholder="板卡序列号 SN（核对序列号时必填）"
         :disabled="isActive"
       />
 [% if enable_feishu_notify or enable_feishu_bitable %]
@@ -218,7 +214,7 @@ onBeforeUnmount(() => {
         飞书通知
       </label>
 [% endif %]
-      <button class="btn btn-start" :disabled="isActive || loading" @click="startTest">
+      <button class="btn btn-start" :disabled="!session || isActive || loading" @click="startTest">
         ▶ 开始测试
       </button>
       <button class="btn btn-stop" :disabled="!isActive" @click="stopTest">⏹ 停止</button>
@@ -239,16 +235,18 @@ onBeforeUnmount(() => {
       :item-name="currentManualItem.name"
       :method="currentManualItem.method"
       :command-key="currentManualItem.command_key"
+      :actual-value="currentManualItem.actual_value"
+      :is-executing="startingManual || currentManualItem.manual_stage === 'retesting'"
       :auto-check="currentManualItem.command_key.startsWith('precheck_confirm')"
-      @start="startManual"
-      @confirm="confirmManual"
-      @reject="rejectManual"
+      @start="manualAction(factoryTestApi.startManual)"
+      @confirm="manualAction(factoryTestApi.resume)"
+      @reject="manualAction(factoryTestApi.failManual)"
       @stop="stopTest"
     />
 
     <div class="content-grid">
       <div class="groups-col">
-        <TestGroupTable v-for="g in groups" :key="`${session?.session_id || 'preview'}:${g.title}`" :group="g" @toggle-standalone="toggleStandalone" />
+        <TestGroupTable v-for="g in groups" :key="`${session?.session_id || 'preview'}:${g.title}`" :group="g" :disabled="isActive || loading" @toggle-standalone="toggleStandalone" />
       </div>
       <TestLogPanel :logs="session?.logs || []" />
     </div>

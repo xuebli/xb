@@ -2,15 +2,15 @@
 # -*- coding: utf-8 -*-
 # 可直接执行：Linux/macOS 用 ./dev.py start，Windows 用 .\dev.py start（依赖 .py 文件关联）。
 import os
-import re
 import shutil
 import signal
 import subprocess
 import sys
 import time
-import urllib.request
-from concurrent import futures
 from pathlib import Path
+
+from dev_process import owned_pid, record_started
+from dependency_mirrors import uv_mirror_fastest
 
 # 项目根目录以及运行时 PID、日志目录；两种平台统一使用同一布局。
 ROOT = Path(__file__).resolve().parent
@@ -32,87 +32,6 @@ def _ask_sudo_password() -> str:
     from getpass import getpass
 
     return getpass("请输入本机 sudo 密码（仅本次使用，不会保存）: ").strip()
-
-
-UV_MIRRORS = (
-    ("aliyun", "https://mirrors.aliyun.com/pypi/simple"),
-    ("huawei", "https://mirrors.huaweicloud.com/repository/pypi/simple"),
-    ("tencent", "https://mirrors.cloud.tencent.com/pypi/simple"),
-    ("lzu", "https://mirrors.lzu.edu.cn/pypi/web/simple"),
-    ("sjtu", "https://mirror.sjtu.edu.cn/pypi/web/simple"),
-    ("ustc", "https://mirrors.ustc.edu.cn/pypi/web/simple"),
-    ("pku", "https://mirrors.pku.edu.cn/pypi/web/simple"),
-    ("tuna", "https://pypi.tuna.tsinghua.edu.cn/simple"),
-    ("bfsu", "https://mirrors.bfsu.edu.cn/pypi/web/simple"),
-    ("pypi", "https://pypi.org/simple"),
-)
-
-
-def _uv_config_path() -> Path:
-    """uv 用户级配置路径（uv 官方发现位置）：POSIX 为 ~/.config/uv/uv.toml，
-    Windows 为 %APPDATA%\\uv\\uv.toml。"""
-    if os.name == "nt":
-        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-        return Path(appdata) / "uv" / "uv.toml"
-    return Path.home() / ".config" / "uv" / "uv.toml"
-
-
-def _probe_mirror(url: str) -> tuple[float, int]:
-    """实测镜像可用性：下载 click 包索引页，返回 (耗时秒, 最终 HTTP 状态码)。
-
-    urllib 自动跟随重定向，最终状态码非 200（如 cernet 聚合域名 302 到被
-    网络封锁的镜像返回 403）一律视为不可用——403 响应天然快，只测延迟会选中。
-    """
-    request = urllib.request.Request(
-        f"{url}/click/", headers={"User-Agent": "uv-mirror-probe"}
-    )
-    start = time.monotonic()
-    try:
-        with urllib.request.urlopen(request, timeout=6) as response:
-            return time.monotonic() - start, response.status
-    except Exception:
-        return 6.0, 0
-
-
-def uv_mirror_fastest() -> None:
-    """uv 换最快镜像源：并行实测全部候选，选最终状态码 200 的最快者写入
-    uv 用户级配置（对本机所有项目生效），保留已有 python-install-mirror。
-
-    - 不用 chsrc：其 first 模式按维护方预设排名选源（不本地测速），且测速
-      目标与写入 URL 可能不一致——曾出现测"兰大"最快却写入 cernet 聚合域名、
-      实际 302 到被封锁镜像（403）的坏配置
-    - 全程标准库并发，约 1-6 秒；无可用镜像时保持现有配置不动；
-      失败只告警，不阻塞启动（沿用当前源）
-    """
-    config_path = _uv_config_path()
-    print(f"→ 并行实测 {len(UV_MIRRORS)} 个 uv 镜像源...")
-    with futures.ThreadPoolExecutor(max_workers=len(UV_MIRRORS)) as pool:
-        measured = list(
-            pool.map(lambda item: (item[0], *_probe_mirror(item[1])), UV_MIRRORS)
-        )
-    for name, seconds, status in sorted(measured, key=lambda r: r[1]):
-        mark = "✓" if status == 200 else "✗"
-        print(f"  {mark} {name:<8} {seconds:5.2f}s  {status or '--'}")
-    fastest = next((row for row in sorted(measured, key=lambda r: r[1]) if row[2] == 200), None)
-    if fastest is None:
-        print("⚠ 没有实测可用的镜像源，沿用当前 uv 配置")
-        return
-    name, seconds, _ = fastest
-    url = dict(UV_MIRRORS)[name]
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    existing = ""
-    if config_path.exists():
-        existing = config_path.read_text(encoding="utf-8")
-        shutil.copy2(config_path, config_path.with_name(config_path.name + ".bak"))
-    match = re.search(r'python-install-mirror\s*=\s*"([^"]*)"', existing)
-    lines = []
-    if match:
-        lines.append(f'python-install-mirror = "{match.group(1)}"')
-    # [% raw %][[index]][% endraw %] 是 TOML 的数组表头，必须用 raw 块防止
-    # 模板引擎把它当成变量分隔符求值成空串。
-    lines += ["[% raw %][[index]][% endraw %]", f'url = "{url}"', "default = true", ""]
-    config_path.write_text("\n".join(lines), encoding="utf-8")
-    print(f"✓ uv 已切换到最快源 {name}（实测 {seconds:.2f}s）: {url}")
 
 
 # ---------------------------------------------------------------- polkit
@@ -219,16 +138,29 @@ def stop_service(name: str) -> None:
     if not pid_file.exists():
         print(f"{name} 未运行（未找到 PID 文件）")
         return
+    pid = owned_pid(pid_file)
+    if pid is None:
+        print(f"没有找到能确认属于本项目的 {name} 进程，没有关闭其他程序。")
+        pid_file.unlink(missing_ok=True)
+        return
     try:
-        pid = int(pid_file.read_text())
         if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], check=False,
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
-            os.killpg(os.getpgid(pid), signal.SIGTERM)
+            if os.getpgid(pid) != pid:
+                raise SystemExit(f"{name} 不是本项目创建的进程组，没有关闭它。")
+            os.killpg(pid, signal.SIGTERM)
+            deadline = time.monotonic() + 5
+            while owned_pid(pid_file) == pid and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if owned_pid(pid_file) == pid:
+                raise SystemExit(f"{name} 还在退出，请稍后再试。")
         print(f"已停止 {name}（PID {pid}）")
-    except (OSError, ValueError):
+    except ProcessLookupError:
         pass
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise SystemExit(f"没能停止 {name}，已保留进程记录，请检查后再试。错误信息：{exc}") from exc
     pid_file.unlink(missing_ok=True)
 
 
@@ -247,27 +179,6 @@ def windows_pids_for_port(output: str, port: int) -> set[str]:
         if separator and local_port.isdigit() and int(local_port) == port and parts[-1].isdigit():
             pids.add(parts[-1])
     return pids
-
-
-def kill_port(port: int) -> None:
-    """清理 PID 文件之外仍占用端口的进程，兼容 Windows/Linux。"""
-    if os.name == "nt":
-        result = subprocess.run(["netstat", "-ano"], capture_output=True, text=True, check=False)
-        pids = windows_pids_for_port(result.stdout, port)
-        for pid in pids:
-            subprocess.run(["taskkill", "/PID", pid, "/T", "/F"], check=False)
-    elif shutil.which("lsof"):
-        result = subprocess.run(
-            ["lsof", "-nP", f"-tiTCP:{port}", "-sTCP:LISTEN"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        for pid in result.stdout.split():
-            try:
-                os.kill(int(pid), signal.SIGTERM)
-            except (OSError, ValueError):
-                pass
 
 
 def start_service(
@@ -311,7 +222,12 @@ def start_service(
         creationflags=creationflags,
         close_fds=os.name != "nt",
     )
-    (PID_DIR / f"{name}.pid").write_text(str(process.pid))
+    try:
+        record_started(PID_DIR / f"{name}.pid", process.pid)
+    except Exception:
+        if process.poll() is None:
+            process.terminate()
+        raise
 
 
 def install_git_hooks() -> None:
@@ -380,24 +296,7 @@ def print_port_owner(port: int) -> None:
 
 
 def process_alive(name: str) -> bool:
-    path = PID_DIR / f"{name}.pid"
-    if not path.exists():
-        return False
-    try:
-        pid = int(path.read_text())
-        if os.name == "nt":
-            # Windows 的 os.kill(pid, 0) 会走 TerminateProcess，不是存活探测。
-            result = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            return str(pid) in result.stdout
-        os.kill(pid, 0)
-        return True
-    except (OSError, ValueError):
-        return False
+    return owned_pid(PID_DIR / f"{name}.pid") is not None
 
 
 def configured_port(name: str, default: int) -> int:
@@ -437,24 +336,25 @@ if action in {"stop", "restart"}:
     # 重启前先停止旧的前后端，避免端口和旧进程残留。
     stop_service("backend")
     stop_service("frontend")
-    kill_port(backend_port)
-    kill_port(frontend_port)
     if action == "stop":
-        print("✓ 服务已停止")
+        for port in (backend_port, frontend_port):
+            if not port_is_free(port):
+                print(f"端口 {port} 仍有程序使用，没有按端口关闭它。")
+                print_port_owner(port)
 if action in {"start", "restart"}:
     # 启动服务前先安装 Git 钩子，保证提交时版本检查始终生效。
     install_git_hooks()
     # 后端必须先启动并通过端口检查，前端才继续启动。
-    if not port_is_free(backend_port):
-        print_port_owner(backend_port)
-        raise SystemExit(f"后端端口 {backend_port} 已被占用")
+    for port in (backend_port, frontend_port):
+        if not port_is_free(port):
+            print_port_owner(port)
+            raise SystemExit(f"端口 {port} 正在使用，请先关闭对应的程序，或在设置中更换端口。")
     if not python.exists():
-        # 首次同步依赖前先切到最快的 uv 镜像源，避免默认源拖慢/拖挂
-        uv_mirror_fastest()
         print("→ 正在同步 Python 依赖，首次启动可能需要几分钟...")
         try:
             subprocess.run(
                 ["uv", "sync", "--extra", "dev"],
+                env={**os.environ, **uv_mirror_fastest()},
                 cwd=ROOT,
                 check=True,
                 timeout=600,
@@ -502,6 +402,9 @@ if action in {"start", "restart"}:
                 raise SystemExit(
                     "前端依赖安装超时，请检查网络或 npm 镜像后重新执行 python dev.py start"
                 )
+            except (OSError, subprocess.CalledProcessError) as exc:
+                stop_service("backend")
+                raise SystemExit(f"没能装好前端依赖。请检查 npm 和网络后重试：{exc}") from exc
         start_service(
             "frontend",
             [npm, "run", "dev"],
@@ -515,6 +418,7 @@ if action in {"start", "restart"}:
         print(f"✓ 前端已启动（PID 文件: {PID_DIR / 'frontend.pid'}，端口: {frontend_port}）")
         if not wait_for_port(frontend_port):
             stop_service("frontend")
+            stop_service("backend")
             raise SystemExit("前端启动失败，请查看 datas/logs/frontend.log")
 if action == "status":
     print("=========================================")

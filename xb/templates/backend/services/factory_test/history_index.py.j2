@@ -1,0 +1,160 @@
+"""可重建的历史索引。原始报告仍在 reports/，SQLite 只保存筛选和统计需要的字段。"""
+import json
+import math
+import os
+import sqlite3
+from collections import Counter
+from contextlib import closing, contextmanager
+from datetime import datetime
+from pathlib import Path
+from threading import Lock
+from time import monotonic
+
+from managers import get_logger, path_manager
+from services.session_id import session_datetime
+
+logger = get_logger(__name__)
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    session_id TEXT PRIMARY KEY, stamp TEXT, sn TEXT, status TEXT, passed INTEGER, total INTEGER,
+    duration REAL, valid INTEGER, has_report INTEGER, has_log INTEGER, signature TEXT
+);
+CREATE INDEX IF NOT EXISTS runs_time ON runs(stamp,session_id);
+CREATE TABLE IF NOT EXISTS items (
+    session_id TEXT REFERENCES runs(session_id) ON DELETE CASCADE,
+    category TEXT, name TEXT, command_key TEXT, status TEXT, count INTEGER
+);
+CREATE INDEX IF NOT EXISTS items_session ON items(session_id);
+CREATE INDEX IF NOT EXISTS items_groups ON items(category,name,command_key,status,count);
+"""
+
+
+def _valid_result(obj):
+    # 兼容早期只保存最终状态的记录。附带统计时，计数必须完整且合理。
+    if not isinstance(obj, dict) or obj.get('status') not in ('passed', 'failed', 'stopped'):
+        return False
+    if 'summary' in obj:
+        summary = obj['summary']
+        if not isinstance(summary, dict):
+            return False
+        total, passed = summary.get('total'), summary.get('passed')
+        if not (type(total) is int and type(passed) is int and 0 <= passed <= total < 2**63):
+            return False
+        if obj['status'] == 'passed' and (total == 0 or passed != total):
+            return False
+    duration = obj.get('total_duration')
+    if duration is not None and not (type(duration) in (float, int) and 0 <= duration < 2**63 and math.isfinite(duration)):
+        return False
+    return isinstance(obj.get('items', []), list)
+
+
+class HistoryIndex:
+    def __init__(self):
+        self._lock = Lock()
+        self._catalog = None
+        self._last_check = 0.0
+        self._dirty = set()
+
+    def changed(self, session_id: str):
+        with self._lock:
+            if self._catalog is not None:
+                self._dirty.add(session_id)
+
+    @contextmanager
+    def read(self, *, refresh=False):
+        root = path_manager.get_report_path("")
+        root.parent.mkdir(parents=True, exist_ok=True)
+        cache = root.with_name(f'.{root.name}-v1.sqlite3')
+        # StreamingResponse 可能在不同工作线程顺序取下一块，每个请求仍独占连接。
+        with closing(sqlite3.connect(cache, timeout=30, check_same_thread=False)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute('PRAGMA foreign_keys=ON')
+            self._sync(db, root, refresh)
+            # 一个请求内的汇总/趋势/页数来自同一批数据。读时不占用通知新归档的锁。
+            db.execute('BEGIN')
+            yield db
+
+    def _sync(self, db, root, refresh):
+        with self._lock:
+            new = not db.execute("SELECT 1 FROM sqlite_master WHERE name='runs'").fetchone()
+            if new:
+                db.execute('PRAGMA journal_mode=WAL')
+                db.executescript(_SCHEMA)
+            catalog = (root, root.stat().st_mtime_ns if root.is_dir() else None)
+            now = monotonic()
+            # 首次/手动刷新核对文件指纹。其他进程或手工换了旧文件，最迟一分钟后也能发现。
+            full = new or refresh or not self._catalog or root != self._catalog[0] or now - self._last_check >= 60
+            with db:
+                # 本程序保存/删除会通知具体编号，不因目录时间改变就重扫所有历史。
+                if full or (not self._dirty and catalog != self._catalog):
+                    known = {r[0]: r[1] for r in db.execute('SELECT session_id, signature FROM runs')}
+                    if root.is_dir():
+                        with os.scandir(root) as entries:
+                            for entry in entries:
+                                if entry.is_dir(follow_symlinks=False):
+                                    previous = known.pop(entry.name, None)
+                                    if full or previous is None or entry.name in self._dirty:
+                                        self._index_folder(db, root / entry.name, previous)
+                    db.executemany('DELETE FROM runs WHERE session_id=?', ((sid,) for sid in known))
+                else:
+                    for sid in self._dirty:
+                        row = db.execute('SELECT signature FROM runs WHERE session_id=?', (sid,)).fetchone()
+                        self._index_folder(db, root / sid, row[0] if row else None)
+            self._catalog = catalog
+            self._dirty.clear()
+            if full:
+                self._last_check = now
+
+    @staticmethod
+    def _index_folder(db, folder: Path, previous):
+        sid = folder.name
+        result = folder / 'result.json'
+        if folder.is_symlink() or not folder.is_dir():
+            db.execute('DELETE FROM runs WHERE session_id=?', (sid,))
+            return
+        try:
+            modified = folder.stat().st_mtime_ns
+            stat = result.stat() if result.is_file() else None
+        except OSError as exc:
+            logger.warning(f'暂时无法查看这份测试结果，请稍后点「刷新」：{result}。错误信息：{exc}')
+            db.execute('UPDATE runs SET signature=NULL WHERE session_id=?', (sid,))
+            return
+        report = (folder / f'{sid}.html').is_file()
+        log = (folder / f'{sid}.log').is_file()
+        signature = f'v2:{modified}:{stat.st_mtime_ns if stat else 0}:{stat.st_size if stat else 0}:{report}:{log}'
+        if signature == previous:
+            return
+        data = None
+        if stat:
+            try:
+                obj = json.loads(result.read_text(encoding='utf-8'))
+                if _valid_result(obj):
+                    data = obj
+                else:
+                    logger.warning(f'这份报告缺少有效的测试结果，暂不计入统计：{result}')
+            except (OSError, ValueError) as exc:
+                signature = None  # 一次失败不能把读不到的结果永久缓存，刷新时重试
+                logger.warning(f'读不到这份测试结果，请稍后点「刷新」：{result}。错误信息：{exc}')
+        valid = data is not None
+        data = data or {}
+        summary = data.get('summary') or {}
+        stamp = session_datetime(sid) or datetime.fromtimestamp(modified / 1e9)
+        parts = sid.rsplit('_', 2)
+        db.execute('DELETE FROM runs WHERE session_id=?', (sid,))
+        db.execute('INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?,?,?)', (
+            sid, stamp.isoformat(' ', timespec='microseconds'), data.get('sn') if isinstance(data.get('sn'), str)
+            else (parts[0] if len(parts) == 3 else sid), str(data.get('status') or ''),
+            summary.get('passed'), summary.get('total'), data.get('total_duration'), valid, report, log, signature))
+        counts = Counter()
+        items = data.get('items')
+        for item in items if isinstance(items, list) else ():
+            if not isinstance(item, dict) or item.get('status') not in ('passed', 'failed', 'skipped'):
+                continue
+            key = str(item.get('command_key') or '').strip() if 'command_key' in item else None
+            counts[(str(item.get('category') or '').strip(), str(item.get('name') or '').strip(), key, item['status'])] += 1
+        db.executemany('INSERT INTO items VALUES (?,?,?,?,?,?)',
+                       ((sid, *key, count) for key, count in counts.items()))
+
+
+history_index = HistoryIndex()

@@ -10,6 +10,7 @@ const loading = ref(false)
 const saving = ref(false)
 const headers = ref([])
 const rows = ref([])
+const revision = ref('')
 
 const rowCountText = computed(() => `${rows.value.length} 项`)
 const editableHeaders = computed(() => headers.value.filter((h) => h !== '说明'))
@@ -28,6 +29,7 @@ const loadCsv = async () => {
   loading.value = true
   try {
     const data = await factoryTestApi.getTestCsv()
+    revision.value = data.revision
     headers.value = data.headers || []
     rows.value = (data.rows || []).map(normalizeRow)
   } catch (err) {
@@ -80,7 +82,8 @@ const save = async () => {
 
   saving.value = true
   try {
-    const data = await factoryTestApi.saveTestCsv(rows.value)
+    const data = await factoryTestApi.saveTestCsv(rows.value, revision.value)
+    revision.value = data.revision
     rows.value = (data.rows || []).map(normalizeRow)
     emit('saved')
     visible.value = false

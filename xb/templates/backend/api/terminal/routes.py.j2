@@ -46,6 +46,23 @@ async def terminal_ws(websocket: WebSocket):
     if not is_local_origin(websocket.headers.get("origin")):
         await websocket.close(code=1008, reason="仅允许本机应用页面连接终端")
         return
+[% if enable_feishu_auth %]
+    from services.auth import COOKIE_NAME, feishu_auth
+    token = websocket.cookies.get(COOKIE_NAME, "")
+    if feishu_auth.required and not feishu_auth.get_user(token):
+        await websocket.close(code=1008, reason="请先登录，再打开终端")
+        return
+    feishu_auth.register_ws(token, websocket)
+    try:
+        await _serve_terminal(websocket)
+    finally:
+        feishu_auth.unregister_ws(token, websocket)
+[% else %]
+    await _serve_terminal(websocket)
+[% endif %]
+
+
+async def _serve_terminal(websocket: WebSocket):
     await websocket.accept()
 
     # 首帧声明连接模式（凭证不放 URL，避免进日志/历史）

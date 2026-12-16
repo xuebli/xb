@@ -17,7 +17,7 @@
 #       应用自身日志仍在 ~/.local/share/[[ package_name]]/datas/logs/
 
 [Unit]
-Description=[[ display_name ]]后端服务（无头，浏览器访问）
+Description=[[ display_name | replace('%', '%%') ]]后端服务（无头，浏览器访问）
 After=network-online.target
 Wants=network-online.target
 

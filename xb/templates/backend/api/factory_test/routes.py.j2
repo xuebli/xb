@@ -2,7 +2,7 @@
 from fastapi import APIRouter, HTTPException
 
 from managers import get_logger
-from schemas.factory_test import TestCsvSaveRequest, TestRunRequest
+from schemas.factory_test import ManualAction, SessionAction, TestCsvSaveRequest, TestRunRequest
 from services.factory_test import (
     TestControlService,
     TestDefinition,
@@ -45,7 +45,9 @@ async def get_test_csv():
 async def save_test_csv(req: TestCsvSaveRequest):
     """保存测试项 CSV（写前自动备份 .csv.bak）。"""
     try:
-        return definition.save_csv_rows(req.rows)
+        return definition.save_csv_rows(req.rows, revision=req.revision)
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         logger.error(f"保存测试项CSV失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"保存测试项CSV失败: {str(e)}")
@@ -55,7 +57,7 @@ async def save_test_csv(req: TestCsvSaveRequest):
 async def run_test(req: TestRunRequest):
     """开始一轮测试（后台线程执行，轮询 /current-session 获取进度）。"""
     try:
-        return test_control_service.start(req.sn, notify=req.notify)
+        return test_control_service.start(req.sn, notify=req.notify, revision=req.revision)
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
@@ -73,47 +75,57 @@ async def get_current_session():
 
 
 @router.post("/pause")
-async def pause_test():
+async def pause_test(req: SessionAction):
     try:
-        return test_control_service.pause()
+        return test_control_service.control('pause', req)
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         logger.error(f"暂停测试失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"暂停测试失败: {str(e)}")
 
 
 @router.post("/resume")
-async def resume_test():
+async def resume_test(req: ManualAction):
     try:
-        return test_control_service.resume()
+        return test_control_service.control('resume', req)
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         logger.error(f"继续测试失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"继续测试失败: {str(e)}")
 
 
 @router.post("/manual-start")
-async def start_manual_test():
+async def start_manual_test(req: ManualAction):
     """人工类测试项：操作员点击开始，触发实际测试指令。"""
     try:
-        return test_control_service.start_manual()
+        return test_control_service.control('start', req)
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         logger.error(f"人工确认开始失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"人工确认开始失败: {str(e)}")
 
 
 @router.post("/stop")
-async def stop_test():
+async def stop_test(req: SessionAction):
     try:
-        return test_control_service.stop()
+        return test_control_service.control('stop', req)
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         logger.error(f"停止测试失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"停止测试失败: {str(e)}")
 
 
 @router.post("/fail-manual")
-async def fail_manual_test():
+async def fail_manual_test(req: ManualAction):
     """人工确认项：操作员判定不通过。"""
     try:
-        return test_control_service.fail_manual()
+        return test_control_service.control('fail', req)
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         logger.error(f"人工判定失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"人工判定失败: {str(e)}")
@@ -151,17 +163,17 @@ async def get_test_data(session_id: str):
 
 
 @router.get("/dashboard")
-async def get_dashboard():
+def get_dashboard(refresh: bool = False):
     """数据看板：通过率统计/趋势/测试项排行（聚合历史 result.json）。"""
     try:
-        return dashboard_service.get_dashboard()
+        return dashboard_service.get_dashboard(refresh=refresh)
     except Exception as e:
         logger.error(f"看板数据聚合失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"看板数据聚合失败: {str(e)}")
 
 
 @router.get("/records")
-async def list_records(start: str = "", end: str = "", sn: str = "",
+def list_records(start: str = "", end: str = "", sn: str = "",
                        status: str = "", order: str = "desc",
                        page: int = 1, page_size: int = 20):
     """看板测试记录：日期范围/SN/结果筛选 + 分页，默认测试时间倒序。"""
@@ -174,15 +186,16 @@ async def list_records(start: str = "", end: str = "", sn: str = "",
 
 
 @router.get("/records/export")
-async def export_records(start: str = "", end: str = "", sn: str = "",
+def export_records(start: str = "", end: str = "", sn: str = "",
                          status: str = "", order: str = "desc"):
     """当前筛选条件下的测试记录导出 CSV（带 BOM，Excel 直接打开）。"""
-    from fastapi.responses import Response
+    from fastapi.responses import StreamingResponse
+    from itertools import chain
     try:
-        csv_text = test_data_service.export_records_csv(start=start, end=end, sn=sn,
-                                                        status=status, order=order)
-        return Response(
-            csv_text.encode("utf-8"),
+        chunks = test_data_service.iter_records_csv(start, end, sn, status, order)
+        first = next(chunks)  # 查询失败时仍能在发出响应头之前返回错误
+        return StreamingResponse(
+            chain((first,), chunks),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=test_records.csv"},
         )
@@ -192,7 +205,7 @@ async def export_records(start: str = "", end: str = "", sn: str = "",
 
 
 @router.post("/test-data/delete")
-async def delete_test_data(payload: dict):
+def delete_test_data(payload: dict):
     """批量删除测试记录（看板多选删除）。"""
     session_ids = payload.get("session_ids")
     if not isinstance(session_ids, list) or not session_ids:
@@ -206,10 +219,12 @@ async def delete_test_data(payload: dict):
 
 
 @router.put("/item-standalone")
-async def update_item_standalone(item_id: str, standalone: bool):
+async def update_item_standalone(item_id: str, standalone: bool, revision: str):
     """更新测试项的单独测试状态。"""
     try:
-        return definition.update_item_standalone(item_id, standalone)
+        return definition.update_item_standalone(item_id, standalone, revision=revision)
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

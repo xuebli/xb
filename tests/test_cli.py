@@ -238,6 +238,7 @@ def test_init_missing_icon_preserves_existing_project(monkeypatch, tmp_path):
 
 
 def test_pick_fastest_from_nrm_output():
+    from xb.utils.dependency_mirrors import _pick_fastest_from_nrm_output
     output = """  npm ---------- 807 ms
   yarn --------- 795 ms
   tencent ------ 284 ms
@@ -246,11 +247,36 @@ def test_pick_fastest_from_nrm_output():
   npmMirror ---- 1265 ms (Fetch error, if this is your private registry, please ignore)
   huawei ------- 96 ms
 """
-    assert init_module._pick_fastest_from_nrm_output(output) == ("huawei", 96)
+    assert _pick_fastest_from_nrm_output(output) == ("huawei", 96)
 
 
 def test_pick_fastest_from_nrm_output_all_failed():
+    from xb.utils.dependency_mirrors import _pick_fastest_from_nrm_output
     output = (
         "  npmMirror ---- 1265 ms (Fetch error, if this is your private registry, please ignore)\n"
     )
-    assert init_module._pick_fastest_from_nrm_output(output) == ("", None)
+    assert _pick_fastest_from_nrm_output(output) == ("", None)
+
+
+def test_dependency_mirrors_only_affect_install_process(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from xb.utils import dependency_mirrors as mirrors
+
+    user_config = tmp_path / '.config/uv/uv.toml'
+    user_config.parent.mkdir(parents=True)
+    user_config.write_text('link-mode = "copy"\n')
+    monkeypatch.setenv('HOME', str(tmp_path))
+    for key in ('UV_DEFAULT_INDEX', 'UV_INDEX_URL', 'UV_OFFLINE', 'npm_config_registry', 'NPM_CONFIG_REGISTRY'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(mirrors, '_probe_mirror', lambda url: 1 if url == 'https://pypi.org/simple' else 2)
+    assert mirrors.uv_mirror_fastest() == {'UV_DEFAULT_INDEX': 'https://pypi.org/simple'}
+    assert 'UV_DEFAULT_INDEX' not in mirrors.os.environ
+    assert user_config.read_text() == 'link-mode = "copy"\n'
+    monkeypatch.setenv('UV_DEFAULT_INDEX', 'https://example.org/simple')
+    assert not mirrors.uv_mirror_fastest()
+    run = Mock(side_effect=[Mock(stdout=' npm ----- 10 ms'), Mock(stdout=' npm ----- https://registry.npmjs.org/')])
+    monkeypatch.setattr(mirrors.shutil, 'which', lambda _: 'nrm')
+    monkeypatch.setattr(mirrors.subprocess, 'run', run)
+    assert mirrors.npm_mirror_env() == {'npm_config_registry': 'https://registry.npmjs.org/'}
+    assert [call.args[0] for call in run.call_args_list] == [['nrm', 'test'], ['nrm', 'ls']]

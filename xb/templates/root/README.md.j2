@@ -43,7 +43,11 @@
    ![create-app](docs/images/setup-01-create-app.png)
 2. 应用详情页左侧「凭证与基础信息」→ 复制 **App ID** 和 **App Secret**
    ![app-credential](docs/images/setup-02-app-credential.png)
+[% if enable_feishu_auth %]
+3. 在主机打开本软件，在「首次配置飞书登录」填入应用 ID 和应用密钥，点「验证并保存」。以后登录后可在「设置」中修改。
+[% else %]
 3. 打开本软件 →「设置」→ 填入 `feishu.app_id` / `feishu.app_secret` → 保存
+[% endif %]
    ![fill-secrets](docs/images/setup-03-fill-secrets.png)
 
 > **机器人能力只有「应用模式发群消息」才需要开通**（飞书群通知方式 B）；
@@ -162,8 +166,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 访问地址：前端 `http://127.0.0.1:<frontend端口>`、后端
 `http://127.0.0.1:<backend端口>`、文档 `/docs`；端口以
 `configs/global_config.yaml` 的 `ports` 段为准并可在其中修改。
-后端、Vite 与终端 WebSocket 默认仅允许本机访问，并校验页面 Origin；
-在补齐身份认证前不要改成 `0.0.0.0` 暴露到局域网。
+Vite 和 FastAPI 默认监听 `0.0.0.0`。其他工位访问时，把地址中的 `127.0.0.1` 换成主机的局域网 IP 即可。
 
 dev.py 失败时可手动分步启动定位问题：`uv sync --extra dev` 后
 `.venv/bin/python backend/main.py`（Windows 用 `.venv\Scripts\python.exe`），
@@ -306,8 +309,7 @@ Get-NetTCPConnection -LocalPort <backend端口>,<frontend端口> -State Listen
 python .\dev.py stop
 ```
 
-- **依赖装不上/慢**：uv 与 npm 源在 `dev.py start` / `build.py` 时自动实测
-  切换到最快镜像（npm 由 nrm 全局管理，项目不放 `.npmrc`），一般无需手动干预；
+- **依赖装不上/慢**：首次启动和构建时会为当前安装选择 uv 镜像。已装 nrm 时，构建也会为本次安装选择 npm 源。测速不会改电脑的全局设置。
   前端构建失败可 `cd frontend && rm -rf node_modules && npm install` 重装。
 - **Electron 窗口空白**：先 `./build.py -b && ./build.py -f`，再
   `cd electron && npm start`，按 F12 看控制台错误。

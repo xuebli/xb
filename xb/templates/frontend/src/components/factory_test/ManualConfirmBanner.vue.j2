@@ -1,25 +1,19 @@
 <script setup>
 /** 人工确认模态框：测试暂停等待操作员确认时显示（人工确认/准备确认两种形态） */
-import { ref } from 'vue'
+import { computed } from 'vue'
 
 const props = defineProps({
   itemName: { type: String, default: '' },
   method: { type: String, default: '' },
   commandKey: { type: String, default: '' },
   autoCheck: { type: Boolean, default: false },
+  isExecuting: { type: Boolean, default: false },
+  actualValue: { type: String, default: '' },
 })
 
 const emit = defineEmits(['start', 'confirm', 'reject', 'stop'])
 
-const isExecuting = ref(false)
-
-function handleStart() {
-  isExecuting.value = true
-  emit('start')
-  setTimeout(() => {
-    isExecuting.value = false
-  }, 2000)
-}
+const hasCommand = computed(() => props.commandKey.includes(':') && props.commandKey.split(':').slice(1).join(':').trim() !== '')
 </script>
 
 <template>
@@ -45,16 +39,16 @@ function handleStart() {
             <p>2️⃣ 点击「开始测试」，系统自动执行指令并按 PASS 标准判定</p>
           </template>
           <template v-else>
-            <p>1️⃣ 点击「开始测试」按钮，观察设备效果</p>
-            <p>2️⃣ 可以多次点击「开始测试」重复观察</p>
-            <p>3️⃣ 确认效果后，选择测试结果</p>
+            <p>请观察设备，再选「确认通过」或「不通过」。</p>
+            <p v-if="hasCommand">如需再看一次，请点「再测一次」。</p>
+            <p v-if="hasCommand">最近一次读数：{{ actualValue || '（没有内容）' }}</p>
           </template>
         </div>
       </div>
 
       <div class="manual-actions">
-        <button class="btn btn-start" @click="handleStart" :disabled="isExecuting">
-          <span v-if="!isExecuting">▶️ 开始测试</span>
+        <button v-if="autoCheck || hasCommand" class="btn btn-start" @click="emit('start')" :disabled="isExecuting">
+          <span v-if="!isExecuting">▶️ {{ autoCheck ? '开始测试' : '再测一次' }}</span>
           <span v-else class="executing">
             <span class="spinner">⚙️</span>
             执行中...

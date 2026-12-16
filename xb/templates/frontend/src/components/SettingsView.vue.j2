@@ -10,6 +10,7 @@ const error = ref('')
 const message = ref('')
 const schema = ref([])
 const form = ref({})
+let original = {}
 const restartKeys = ref([])
 // 密钥小眼睛：key → 是否显示落盘原文（obf1 密文，不是解密后的明文）
 const revealed = ref({})
@@ -52,6 +53,7 @@ const load = async () => {
     const data = await res.json()
     schema.value = data.schema
     form.value = data.values
+    original = { ...data.values }
   } catch (e) {
     error.value = `配置加载失败: ${e.message}`
   } finally {
@@ -67,7 +69,9 @@ const save = async () => {
     const res = await fetch(`${API_BASE}/api/app-settings`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ values: form.value }),
+      body: JSON.stringify({ values: Object.fromEntries(
+        Object.entries(form.value).filter(([key, value]) => value !== original[key])
+      ) }),
     })
     const data = await res.json()
     if (!res.ok) {
@@ -75,10 +79,17 @@ const save = async () => {
       return
     }
     form.value = data.values
+    original = { ...data.values }
+    revealed.value = {}
+    rawValues.value = {}
+    for (const field of schema.value) {
+      if (field.secret) field.has_value = Boolean(data.values[field.key])
+    }
     restartKeys.value = data.restart_required || []
+    const names = restartKeys.value.map(key => schema.value.find(field => field.key === key)?.label || key)
     message.value = restartKeys.value.length
-      ? `已保存；${restartKeys.value.join('、')} 需重启应用后生效`
-      : '已保存并即时生效'
+      ? `已保存。请重启应用，让${names.join('、')}的修改生效。`
+      : data.changed?.length ? '已保存并即时生效。' : '配置没有改动。'
   } catch (e) {
     error.value = `保存失败: ${e.message}`
   } finally {
@@ -96,16 +107,16 @@ onMounted(load)
         <p class="settings-kicker">Settings</p>
         <h2>应用设置</h2>
       </div>
-      <button class="settings-save" :disabled="saving || loading" @click="save">
+      <button class="settings-save" :disabled="saving || loading || !schema.length" @click="save">
         {{ saving ? '保存中...' : '保存配置' }}
       </button>
     </div>
 
     <div v-if="loading" class="settings-state">加载中...</div>
-    <div v-else-if="error" class="settings-state settings-state--error">{{ error }}</div>
+    <div v-else-if="error" class="settings-state settings-state--error" role="alert">{{ error }}</div>
 
-    <template v-else>
-      <p v-if="message" class="settings-state settings-state--ok">{{ message }}</p>
+    <template v-if="!loading && schema.length">
+      <p v-if="message" class="settings-state settings-state--ok" role="status">{{ message }}</p>
 
       <section v-for="group in groups" :key="group.name" class="settings-card">
         <h3>{{ group.name }}</h3>

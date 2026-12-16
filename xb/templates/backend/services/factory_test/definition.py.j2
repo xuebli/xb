@@ -8,8 +8,12 @@ CSV 列：分组,测试功能,测试方法,判断PASS标准,指令键,夹具,是
 """
 import csv
 import hashlib
+import json
 import re
 import shutil
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
 
 from managers import path_manager
 from schemas.factory_test import TestCsvData, TestGroup, TestItem, TestPlan
@@ -21,6 +25,25 @@ class TestDefinition:
     """从 CSV 加载测试流程定义。"""
 
     CSV_FILE = "test_plan.csv"
+    _write_lock = Lock()
+
+    @staticmethod
+    def _revision(rows) -> str:
+        return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+
+    @classmethod
+    def _identified_rows(cls, rows):
+        # 移动、勾选不改变编号；完全相同的行以出现次序区分。
+        seen = {}
+        for row in rows:
+            key = cls._revision({k: v for k, v in row.items() if k != '是否单独测试'})[:24]
+            seen[key] = seen.get(key, 0) + 1
+            yield f'{key}-{seen[key]}', row
+
+    @classmethod
+    def _check_revision(cls, rows, revision):
+        if revision != cls._revision(rows):
+            raise RuntimeError('测试清单已经变了，请重新读取后再操作。')
 
     def get_plan(self) -> TestPlan:
         rows = self._load_rows()
@@ -28,7 +51,7 @@ class TestDefinition:
         group_index: dict[str, TestGroup] = {}
         ordered_items: list[TestItem] = []
 
-        for row_index, row in enumerate(rows, start=1):
+        for item_id, row in self._identified_rows(rows):
             if row.get("是否测试", "是") != "是":
                 continue
 
@@ -48,7 +71,7 @@ class TestDefinition:
             if not note:
                 note = "待执行" if command_key else "流程占位项"
             item = TestItem(
-                id=f"{self._slug(group_title)}-{row_index:02d}",
+                id=item_id,
                 name=row.get("测试功能", ""),
                 category=group_title,
                 method=row.get("测试方法", ""),
@@ -63,7 +86,8 @@ class TestDefinition:
             ordered_items.append(item)
 
         return TestPlan(
-            board_name="[[ display_name ]]",
+            revision=self._revision(rows),
+            board_name=[[ display_name | tojson ]],
             source=self.CSV_FILE,
             total_items=len(ordered_items),
             groups=groups,
@@ -71,20 +95,32 @@ class TestDefinition:
         )
 
     def get_csv_data(self) -> TestCsvData:
-        return TestCsvData(headers=CSV_HEADERS, rows=self._load_rows())
+        rows = self._load_rows()
+        return TestCsvData(revision=self._revision(rows), headers=CSV_HEADERS, rows=rows)
 
-    def save_csv_rows(self, rows: list[dict[str, str]]) -> TestCsvData:
+    def save_csv_rows(self, rows: list[dict[str, str]], *, revision: str | None = None) -> TestCsvData:
+        with self._write_lock:
+            if revision is not None:
+                self._check_revision(self._load_rows(), revision)
+            return self._write_rows(rows)
+
+    def _write_rows(self, rows):
         csv_path = path_manager.get_config_path(self.CSV_FILE)
         csv_path.parent.mkdir(parents=True, exist_ok=True)
         if csv_path.exists():
             shutil.copy2(csv_path, csv_path.with_suffix(".csv.bak"))
 
         normalized_rows = [self._normalize_row(row) for row in rows]
-        with open(csv_path, "w", encoding="utf-8", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=CSV_HEADERS, lineterminator="\n")
-            writer.writeheader()
-            writer.writerows(normalized_rows)
-        return TestCsvData(headers=CSV_HEADERS, rows=normalized_rows)
+        pending = NamedTemporaryFile('w', encoding='utf-8', newline='', dir=csv_path.parent, delete=False)
+        try:
+            with pending:
+                writer = csv.DictWriter(pending, fieldnames=CSV_HEADERS, lineterminator="\n")
+                writer.writeheader()
+                writer.writerows(normalized_rows)
+            Path(pending.name).replace(csv_path)
+        finally:
+            Path(pending.name).unlink(missing_ok=True)
+        return TestCsvData(revision=self._revision(normalized_rows), headers=CSV_HEADERS, rows=normalized_rows)
 
     def _load_rows(self) -> list[dict[str, str]]:
         csv_path = path_manager.get_config_path(self.CSV_FILE)
@@ -109,23 +145,15 @@ class TestDefinition:
         normalized["是否单独测试"] = normalized["是否单独测试"] or "否"
         return normalized
 
-    def update_item_standalone(self, item_id: str, standalone: bool) -> TestCsvData:
-        """更新测试项的单独测试状态。"""
-        rows = self._load_rows()
-        # item_id 格式为 "{group_slug}-{row_index:02d}"，row_index 从 1 开始（不含表头）
-        parts = item_id.rsplit("-", 1)
-        if len(parts) != 2:
-            raise ValueError(f"无效的 item_id: {item_id}")
-
-        try:
-            row_index = int(parts[1]) - 1  # 转换为 0-based 索引
-        except ValueError:
-            raise ValueError(f"无效的 item_id: {item_id}")
-
-        if 0 <= row_index < len(rows):
-            rows[row_index]["是否单独测试"] = "是" if standalone else "否"
-            return self.save_csv_rows(rows)
-        raise ValueError(f"无效的 item_id: {item_id}")
+    def update_item_standalone(self, item_id: str, standalone: bool, *, revision: str) -> TestCsvData:
+        with self._write_lock:
+            rows = self._load_rows()
+            self._check_revision(rows, revision)
+            for key, row in self._identified_rows(rows):
+                if key == item_id and row["是否测试"] == "是":
+                    row["是否单独测试"] = "是" if standalone else "否"
+                    return self._write_rows(rows)
+            raise ValueError("找不到这个测试项，请刷新清单后再试。")
 
     @staticmethod
     def _slug(value: str) -> str:

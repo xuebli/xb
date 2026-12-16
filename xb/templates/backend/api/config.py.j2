@@ -127,18 +127,21 @@ async def save_settings(req: AppSettingsRequest):
     try:
         config, config_file = _load_global_config_for_write()
 
-        config["ports"] = {
-            "backend": req.ports.backend,
-            "frontend": req.ports.frontend,
-        }
-
-        _write_global_config(config, config_file)
+        ports = config.setdefault('ports', {})
+        changed = []
+        for name in ('backend', 'frontend'):
+            value = getattr(req.ports, name)
+            if ports.get(name) != value:
+                ports[name] = value
+                changed.append(f'ports.{name}')
+        if changed:
+            _write_global_config(config, config_file)
 
         return {
             "success": True,
-            "message": "配置保存成功",
-            "hot_reloaded": ["global_config.yaml"],
-            "restart_required": ["ports.backend", "ports.frontend"],
+            "message": "配置保存成功" if changed else "配置没有改动。",
+            "hot_reloaded": ["global_config.yaml"] if changed else [],
+            "restart_required": changed,
         }
     except HTTPException:
         raise
