@@ -5,6 +5,7 @@
 所有统计都从通用字段推导（状态/耗时/测试项），任何项目开箱即用，无需配置。
 """
 import json
+from collections.abc import Iterator
 from datetime import datetime
 
 from managers import get_logger, path_manager
@@ -13,27 +14,47 @@ from .definition import TestDefinition
 
 logger = get_logger(__name__)
 
-MAX_SESSIONS = 200   # 最多统计最近 200 次测试，防止历史过长拖慢聚合
-
 
 class DashboardService:
     """聚合历史测试结果，产出看板数据。"""
 
     def get_dashboard(self) -> dict:
-        records = self._load_records()
+        stats, legacy = self._init_item_stats(TestDefinition().get_plan().items)
+        total = passed = duration_count = 0
+        duration_sum = 0.0
+        trend = []
+        for record in self._iter_records():
+            total += 1
+            if record.get("status") == "passed":
+                passed += 1
+            if duration := record.get("total_duration"):
+                duration_sum += duration
+                duration_count += 1
+            self._count_items(record, stats, legacy)
+            if len(trend) < 30:   # 仅趋势图取最近 30 次，汇总统计覆盖全部归档
+                trend.append(self._trend_point(record))
+
+        trend.reverse()   # 图表按时间正序
+        latest = trend[-1] if trend else {}
         return {
-            "summary": self._summary(records),
-            "trend": self._trend(records),
-            "item_stats": self._item_stats(records, TestDefinition().get_plan().items),
+            "summary": {
+                "total_runs": total,
+                "passed_runs": passed,
+                "pass_rate": round(passed / total * 100, 1) if total else 0.0,
+                "avg_duration": round(duration_sum / duration_count, 1) if duration_count else 0.0,
+                "last_status": latest.get("status", ""),
+                "last_time": latest.get("time", ""),
+            },
+            "trend": trend,
+            "item_stats": self._item_rates(stats),
         }
 
     # ---- 数据加载 ----
-    def _load_records(self) -> list[dict]:
+    def _iter_records(self) -> Iterator[dict]:
         reports_dir = path_manager.get_report_path("")
         if not reports_dir.exists():
-            return []
-        records = []
-        # 用目录名末尾的测试时间排序，避免不同 SN 的字典序影响取样。
+            return
+        # 按目录名末尾的测试时间倒序读取，避免不同 SN 的字典序打乱趋势。
         result_files = sorted(
             reports_dir.glob("*/result.json"),
             key=lambda f: (self._session_datetime(f.parent.name) or datetime.min, f.parent.name),
@@ -46,10 +67,7 @@ class DashboardService:
                 logger.warning(f"看板数据读取失败 {result_file.name}: {e}")
                 continue
             if isinstance(record, dict):
-                records.append(record)
-                if len(records) == MAX_SESSIONS:
-                    break
-        return records
+                yield record
 
     @staticmethod
     def _session_datetime(session_id: str) -> datetime | None:
@@ -66,39 +84,21 @@ class DashboardService:
         stamp = cls._session_datetime(record.get("session_id", ""))
         return stamp.strftime("%m-%d %H:%M") if stamp else ""
 
-    # ---- 统计卡片 ----
-    @staticmethod
-    def _summary(records: list[dict]) -> dict:
-        total = len(records)
-        passed = sum(1 for r in records if r.get("status") == "passed")
-        durations = [r.get("total_duration", 0) for r in records if r.get("total_duration")]
+    # ---- 单轮趋势点 ----
+    def _trend_point(self, record: dict) -> dict:
+        summary = record.get("summary") or {}
+        total = summary.get("total", 0)
         return {
-            "total_runs": total,
-            "passed_runs": passed,
-            "pass_rate": round(passed / total * 100, 1) if total else 0.0,
-            "avg_duration": round(sum(durations) / len(durations), 1) if durations else 0.0,
-            "last_status": records[0].get("status", "") if records else "",
-            "last_time": DashboardService._session_time(records[0]) if records else "",
+            "session_id": record.get("session_id", ""),
+            "sn": record.get("sn", ""),
+            "time": self._session_time(record),
+            "status": record.get("status", ""),
+            "pass_rate": round(summary.get("passed", 0) / total * 100, 1) if total else 0.0,
         }
-
-    # ---- 趋势（按时间正序，供柱状图） ----
-    def _trend(self, records: list[dict]) -> list[dict]:
-        trend = []
-        for r in reversed(records[:30]):   # 最近 30 次，按时间正序
-            summary = r.get("summary") or {}
-            total = summary.get("total", 0)
-            trend.append({
-                "session_id": r.get("session_id", ""),
-                "sn": r.get("sn", ""),
-                "time": self._session_time(r),
-                "status": r.get("status", ""),
-                "pass_rate": round(summary.get("passed", 0) / total * 100, 1) if total else 0.0,
-            })
-        return trend
 
     # ---- 测试项通过率（保持 CSV 计划顺序，看板柱状图按窗口滑块浏览） ----
     @staticmethod
-    def _item_stats(records: list[dict], plan_items: list[TestItem]) -> list[dict]:
+    def _init_item_stats(plan_items: list[TestItem]) -> tuple[dict, dict]:
         # 行号只在单次执行中定位测试步骤，不能用于关联历史归档。
         stats = {}
         legacy = {}
@@ -116,17 +116,21 @@ class DashboardService:
                 "id": json.dumps(key, ensure_ascii=False, separators=(",", ":")),
                 "category": label[0], "name": label[1], "passed": 0, "failed": 0, "skipped": 0,
             }
+        return stats, legacy
 
-        for record in records:
-            for item in record.get("items") or []:
-                status = item.get("status")
-                if status not in ("passed", "failed", "skipped"):
-                    continue
-                label = ((item.get("category") or "").strip(), (item.get("name") or "").strip())
-                key = (*label, (item["command_key"] or "").strip()) if "command_key" in item else legacy.get(label)
-                if key in stats:
-                    stats[key][status] += 1
+    @staticmethod
+    def _count_items(record: dict, stats: dict, legacy: dict) -> None:
+        for item in record.get("items") or []:
+            status = item.get("status")
+            if status not in ("passed", "failed", "skipped"):
+                continue
+            label = ((item.get("category") or "").strip(), (item.get("name") or "").strip())
+            key = (*label, (item["command_key"] or "").strip()) if "command_key" in item else legacy.get(label)
+            if key in stats:
+                stats[key][status] += 1
 
+    @staticmethod
+    def _item_rates(stats: dict) -> list[dict]:
         for entry in stats.values():
             total = entry["passed"] + entry["failed"]
             entry["total"] = total
