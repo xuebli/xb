@@ -1,5 +1,6 @@
 """托管当前测试任务：后台线程执行 + 暂停/继续/停止控制。"""
 from concurrent.futures import Future, ThreadPoolExecutor
+from copy import deepcopy
 from datetime import datetime
 from threading import RLock
 
@@ -17,11 +18,15 @@ class TestControlService:
         self._lock = RLock()
         self._future: Future | None = None
         self._session: TestSession | None = None
+        self._notify = False
 
     def start(self, sn: str, notify: bool = False, *, revision=None) -> TestSession:
         with self._lock:
             if self._future and not self._future.done():
                 raise RuntimeError("上一轮测试还在进行，请等它结束后再开始。")
+            self._sync_finished_locked()
+            if self._session and self._session.archive_status == 'failed':
+                raise RuntimeError('上一轮报告还没保存。请先点「重新保存」，成功后再开始下一轮。')
             plan = self.runner.definition.get_plan()
             if revision is not None and revision != plan.revision:
                 raise RuntimeError('测试清单已变，请重新读取并确认勾选项后再开始。')
@@ -45,7 +50,21 @@ class TestControlService:
                 "=" * 72,
             ])
             self._session = preview
+            self._notify = notify
             self._future = self._executor.submit(self._run, sn, notify, preview.session_id, plan)
+            return self._session
+
+    def retry_report(self, session_id: str) -> TestSession:
+        with self._lock:
+            self._sync_finished_locked()
+            if self._future or not self._session or self._session.session_id != session_id:
+                raise RuntimeError('当前测试记录已变，请刷新后再试。')
+            if self._session.archive_status == 'failed':
+                updated = deepcopy(self._session)
+                self.runner.save_report(updated, self._notify)
+                self._session = updated
+            elif self._session.archive_status != 'saved':
+                raise RuntimeError('这轮测试还没有可保存的结果。')
             return self._session
 
     def control(self, action: str, request) -> TestSession:

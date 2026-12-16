@@ -8,12 +8,13 @@ import '../components/dashboard/rate-charts.css'
 
 const loading = ref(false)
 const data = ref(null)
+const modes = { full: '完整测试', standalone: '单独测试', legacy: '未标注' }
 
 // 报告/日志查看器（点击最近记录的操作按钮打开）
 const viewer = ref({ open: false, kind: 'report', sn: '', content: '', loading: false })
 
 const openViewer = async (record, kind) => {
-  viewer.value = { open: true, kind, sn: record.sn, content: '', loading: true }
+  viewer.value = { open: true, kind, sn: record.sn, mode: record.mode, content: '', loading: true }
   try {
     const detail = await factoryTestApi.getTestDataDetail(record.session_id)
     viewer.value.content = kind === 'report' ? (detail.report_html || '') : (detail.log_text || '')
@@ -41,7 +42,7 @@ const exportCsv = () => {
 // 测试记录：筛选/排序/搜索/多选删除/分页
 const records = ref([])
 const recordsLoading = ref(false)
-const filters = ref({ sn: '', start: '', end: '', status: '', order: 'desc' })  // 默认测试时间倒序
+const filters = ref({ sn: '', start: '', end: '', status: '', mode: '', order: 'desc' })
 const page = ref(1)
 const pageSize = ref(20)
 const pageTotal = ref(0)
@@ -52,21 +53,26 @@ const allChecked = computed(() =>
   records.value.length > 0 && records.value.every((r) => checked.value.has(r.session_id))
 )
 
+let recordsRequest = 0
 const loadRecords = async () => {
+  const requestId = ++recordsRequest
   recordsLoading.value = true
+  checked.value = new Set()
   try {
     const resp = await factoryTestApi.getRecords({
       ...filters.value, page: page.value, page_size: pageSize.value,
     })
+    if (requestId !== recordsRequest) return
     records.value = resp.records || []
     pageTotal.value = resp.total || 0
     pageCount.value = resp.pages || 1
     page.value = resp.page || 1   // 后端收拢越界页码（删除后页数变少等场景）
-    checked.value = new Set()
   } catch (err) {
+    if (requestId !== recordsRequest) return
+    records.value = []
     alert(`读取测试记录失败: ${err.message}`)
   } finally {
-    recordsLoading.value = false
+    if (requestId === recordsRequest) recordsLoading.value = false
   }
 }
 
@@ -113,10 +119,10 @@ const deleteSelected = async () => {
 
 const statusText = (s) => ({ passed: 'PASS', failed: 'FAIL', stopped: '中断' }[s] || s || '-')
 
-const load = async (refresh = false) => {
+const load = async (refresh = false, mode = data.value?.mode || '') => {
   loading.value = true
   try {
-    data.value = await factoryTestApi.getDashboard(refresh)
+    data.value = await factoryTestApi.getDashboard(refresh, mode)
     if (refresh) await loadRecords()
   } catch (err) {
     alert(`读取看板数据失败: ${err.message}`)
@@ -135,19 +141,27 @@ onMounted(() => { load(); loadRecords() })
       <header class="header">
           <div>
             <h2>数据看板</h2>
-            <p>聚合历次测试结果：通过率趋势、易失败项定位</p>
+            <p>不同测试方式分别统计。下方记录可单独筛选和导出。</p>
           </div>
           <div class="header-actions">
             <button class="btn" type="button" :disabled="loading" @click="load(true)">刷新</button>
           </div>
         </header>
 
+        <div v-if="data" class="mode-options" role="group" aria-label="统计范围">
+          <button v-for="(label, key) in modes" :key="key" type="button" class="btn"
+            :aria-pressed="data.mode === key" :disabled="loading" @click="load(false, key)">
+            {{ label }} · {{ data.mode_counts[key] || 0 }}
+          </button>
+        </div>
+        <p v-if="data?.mode === 'standalone'" class="scope-note">只统计勾选项的测试结果，不能据此判断整机是否合格。</p>
+        <p v-if="data?.mode === 'legacy'" class="scope-note">这些旧报告没有注明测试方式，未计入完整测试。</p>
         <div v-if="loading && !data" class="empty">正在统计...</div>
-        <div v-else-if="!summary.total_runs" class="empty">暂无可统计的历史测试（老报告无结构化数据，新跑的测试会自动计入）</div>
+        <div v-else-if="data && !summary.total_runs" class="empty">暂无可统计的{{ modes[data.mode] }}记录</div>
 
-        <div v-else class="dashboard">
+        <div class="dashboard">
           <!-- 统计卡片 -->
-          <div class="cards">
+          <div v-if="summary.total_runs" class="cards">
             <div class="card">
               <span class="card-label">测试次数</span>
               <strong class="card-value">{{ summary.total_runs }}</strong>
@@ -171,7 +185,7 @@ onMounted(() => { load(); loadRecords() })
             </div>
           </div>
 
-          <div v-if="trend.length || itemStats.length" class="pass-rate-charts">
+          <div v-if="summary.total_runs && (trend.length || itemStats.length)" class="pass-rate-charts" :key="data.mode">
             <PassRateTrend v-if="trend.length" :sessions="trend" />
             <ItemPassRates v-if="itemStats.length" :items="itemStats" />
           </div>
@@ -184,7 +198,11 @@ onMounted(() => { load(); loadRecords() })
               <input v-model="filters.start" type="date" class="rec-input" @change="applyFilters" />
               <span class="rec-sep">~</span>
               <input v-model="filters.end" type="date" class="rec-input" @change="applyFilters" />
-              <select v-model="filters.status" class="rec-input" @change="loadRecords">
+              <select v-model="filters.mode" class="rec-input" aria-label="筛选测试方式" @change="applyFilters">
+                <option value="">全部方式</option>
+                <option v-for="(label, key) in modes" :key="key" :value="key">{{ label }}</option>
+              </select>
+              <select v-model="filters.status" class="rec-input" aria-label="筛选测试结果" @change="applyFilters">
                 <option value="">全部结果</option>
                 <option value="passed">通过</option>
                 <option value="failed">失败</option>
@@ -208,7 +226,7 @@ onMounted(() => { load(); loadRecords() })
               <thead>
                 <tr>
                   <th class="cb"><input type="checkbox" :checked="allChecked" @change="toggleAll" /></th>
-                  <th>SN</th><th>测试时间</th><th>结果</th><th>通过/总数</th><th>耗时</th><th>操作</th>
+                  <th>SN</th><th>测试时间</th><th>测试方式</th><th>结果</th><th>通过/总数</th><th>耗时</th><th>操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -216,6 +234,7 @@ onMounted(() => { load(); loadRecords() })
                   <td class="cb"><input type="checkbox" :checked="checked.has(r.session_id)" @change="toggleOne(r.session_id)" /></td>
                   <td>{{ r.sn }}</td>
                   <td>{{ r.date }} {{ r.time }}</td>
+                  <td>{{ modes[r.mode] }}</td>
                   <td :class="r.status === 'passed' ? 'ok' : 'bad'">{{ r.status ? statusText(r.status) : '-' }}</td>
                   <td>{{ r.passed != null ? `${r.passed}/${r.total}` : '-' }}</td>
                   <td>{{ r.duration != null ? `${r.duration}s` : '-' }}</td>
@@ -259,7 +278,7 @@ onMounted(() => { load(); loadRecords() })
       <div v-if="viewer.open" class="viewer-mask" @click="closeViewer">
         <section class="viewer-panel" @click.stop>
           <header class="header">
-            <h2>{{ viewer.sn }} · {{ viewer.kind === 'report' ? '测试报告' : '测试日志' }}</h2>
+            <h2>{{ viewer.sn }} · {{ modes[viewer.mode] }} · {{ viewer.kind === 'report' ? '测试报告' : '测试日志' }}</h2>
             <button class="btn" type="button" @click="closeViewer">关闭</button>
           </header>
           <div v-if="viewer.loading" class="empty">正在加载...</div>
@@ -294,6 +313,10 @@ onMounted(() => { load(); loadRecords() })
 .header h2 { margin: 0 0 4px; font-size: 18px; color: var(--text-h, #101828); }
 .header p { margin: 0; font-size: 12px; color: var(--muted, #667085); }
 .header-actions { display: flex; gap: 8px; }
+.mode-options { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.mode-options button[aria-pressed='true'] { background: var(--accent-dark); color: #fff; border-color: transparent; }
+.scope-note { color: var(--text); font-size: 14px; margin: 0 0 14px; }
+.mode-options button:focus-visible, .rec-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .btn {
   padding: 6px 14px;
   border: 1px solid var(--border, #e5e7eb);
@@ -323,7 +346,7 @@ onMounted(() => { load(); loadRecords() })
 .ok { color: #16a34a; }
 .bad { color: #dc2626; }
 
-.block { margin-top: 20px; }
+.block { margin-top: 20px; overflow-x: auto; }
 .block h3 { margin: 0 0 10px; font-size: 14px; color: var(--text-h, #101828); }
 
 .table { width: 100%; border-collapse: collapse; font-size: 12px; }

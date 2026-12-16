@@ -7,6 +7,7 @@ from managers import path_manager
 
 _FIELD = re.compile(r"；[ \t]*(?=[^\s；])")
 _COMMAND = re.compile(r"^(?:\[\d{2}:\d{2}:\d{2}\] )?(?:读到的结果（[^）]+）：|指令: \S+ -> )")
+MODE_NAMES = {'full': '完整测试', 'standalone': '单独测试', 'legacy': '未标注'}
 
 
 def run_status_text(status: str) -> str:

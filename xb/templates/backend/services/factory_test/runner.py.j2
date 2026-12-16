@@ -57,6 +57,8 @@ class TestRunner:
         self._manual_lock = RLock()
         self._finishing = False
         self._revision = ""
+        self._mode = 'full'
+        self._plan_total = 0
         self.on_progress = None  # callback(session)
         self._active_items: list[TestItem] = []
         self._active_logs: list[str] = []
@@ -157,6 +159,8 @@ class TestRunner:
         return TestSession(
             session_id=new_session_id(sn),
             revision=getattr(plan, 'revision', ''),
+            mode='standalone' if any(i.standalone for i in items) else 'full',
+            plan_total=len(items),
             sn=sn.strip(),
             status="ready",
             summary=TestSummary(total=len(items), pending=len(items)),
@@ -173,10 +177,12 @@ class TestRunner:
 
         # 有"是否单独测试"勾选项时只执行勾选项（可多选，勾选几项执行几项）
         standalone_items = [item for item in all_items if item.standalone]
+        self._mode = 'standalone' if standalone_items else 'full'
+        self._plan_total = len(all_items)
         if standalone_items:
             items = standalone_items
             names = "、".join(item.name for item in standalone_items)
-            self._log(logs, f"这次只测勾选的 {len(standalone_items)} 项：{names}。")
+            self._log(logs, f"单独测试：清单共 {len(all_items)} 项，这次只测勾选的 {len(items)} 项：{names}。结果不代表整机合格。")
         else:
             items = all_items
 
@@ -252,21 +258,37 @@ class TestRunner:
             self._log(logs, reason)
         total_duration = round(monotonic() - self._started_at, 2)
         summary = TestSummary(total=len(items), passed=passed, failed=failed, pending=0, skipped=skipped)
-        self._log(logs, f"本轮结果：{run_status_text(status)}。通过 {passed} 项，未通过 {failed} 项，"
+        scope = '单独测试' if standalone_items else '完整测试'
+        self._log(logs, f"本轮结果：{scope}{run_status_text(status)}。通过 {passed} 项，未通过 {failed} 项，"
                         f"跳过 {skipped} 项，共用 {total_duration:g} 秒。")
         session = TestSession(
             session_id=self._session_id,
             revision=self._revision,
+            mode=self._mode, plan_total=self._plan_total,
             sn=sn, status=status, summary=summary,
             items=items, logs=logs, total_duration=total_duration,
             abort_reason=abort_reason,
         )
+        self.save_report(session, notify)
+        if self.on_progress:
+            self.on_progress(session)
+        return session
+
+    def save_report(self, session: TestSession, notify: bool) -> None:
+        """重试时复用已完成的结果。只有归档成功后才推送飞书。"""
+        if getattr(session, 'archive_status', '') == 'saved':
+            return
         try:
             report_path = self.report_service.generate(session)
-            self._log(session.logs, f"测试报告已保存：{report_path}")
         except Exception as exc:
+            session.archive_status = 'failed'
+            session.archive_error = str(exc) or type(exc).__name__
             logger.error(f"生成测试报告失败: {exc}", exc_info=True)
-            self._log(session.logs, f"没能保存完整的测试报告和日志。请把这条错误信息发给维护人员：{exc}")
+            self._log(session.logs, f"报告没能保存。请检查磁盘空间和写入权限，再点「重新保存」。错误信息：{session.archive_error}")
+            return
+        session.archive_status = 'saved'
+        session.archive_error = ''
+        self._log(session.logs, f"测试报告已保存：{report_path}")
 [% if enable_feishu_notify or enable_feishu_bitable %]
         # 飞书推送（--feishu-notify / --feishu-bitable）：前端勾选「飞书通知」才执行；
         # 人工停止/中止的测试不推送（结果不完整，推出去也是噪音）；
@@ -290,9 +312,6 @@ class TestRunner:
                     logger.warning(f"没能把测试结果写到飞书多维表格。错误信息：{exc}")
 [% endif %]
 [% endif %]
-        if self.on_progress:
-            self.on_progress(session)
-        return session
 
     # ---- 单项执行 ----
     def _execute_item(self, item: TestItem, logs: list[str], sn: str) -> tuple[str, bool]:
@@ -463,6 +482,7 @@ class TestRunner:
         self.on_progress(TestSession(
             session_id=self._session_id,
             revision=self._revision,
+            mode=self._mode, plan_total=self._plan_total,
             sn=sn, status=self.control_state(),
             summary=TestSummary(total=len(items), passed=passed, failed=failed,
                                 pending=max(pending, 0), skipped=skipped),

@@ -5,6 +5,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 import uvicorn
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.convertors import PathConvertor, register_url_convertor
 from contextlib import asynccontextmanager
 from managers import get_logger, path_manager
 from api import get_local_origins
@@ -177,7 +178,15 @@ async def health():
     return {"status": "healthy"}
 
 
-@app.get("/{full_path:path}")
+class FrontendPath(PathConvertor):
+    # 只给前端页面兜底，未注册的 API 和请求方法交给 FastAPI 返回 404/405。
+    regex = r"(?!api(?:/|$)).*"
+
+
+register_url_convertor("frontend", FrontendPath())
+
+
+@app.get("/{full_path:frontend}", include_in_schema=False)
 async def serve_frontend(full_path: str):
     if not path_manager.is_packaged:
         frontend_port = path_manager.get_config_value("ports.frontend", default=5173)

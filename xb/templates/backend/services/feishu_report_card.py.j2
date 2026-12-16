@@ -30,6 +30,12 @@ def build_test_report_cards(session) -> list[dict]:
     title, color = {
         "passed": ("✅ 测试通过", "green"), "failed": ("❌ 测试失败", "red"),
     }.get(session.status, ("⏹ 测试中断", "grey"))
+    if getattr(session, 'mode', 'full') == 'standalone':
+        verdict = {'passed': '通过', 'failed': '未通过'}.get(session.status, '已停止')
+        title = f'单独测试{verdict} · 勾选 {summary.total}/{session.plan_total} 项，结果不代表整机合格'
+        color = 'blue' if session.status == 'passed' else color
+    else:
+        title = title.replace('测试', '完整测试')
     overview = {"tag": "div", "fields": [
         {"is_short": True, "text": _plain(f"SN：{_brief(session.sn, 64) or '(未输入)'}")},
         {"is_short": True, "text": _plain(f"耗时：{session.total_duration:g} 秒")},

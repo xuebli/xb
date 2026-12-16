@@ -321,6 +321,21 @@ def test_factory_push_channels_run_independently(project, monkeypatch):
     module.logger.warning.assert_called_once()
 
 
+def test_standalone_feishu_outputs_label_the_selected_items(project):
+    root, load = project
+    card = load('test_card', 'backend/services/feishu_report_card.py')
+    table = load('test_table', 'backend/services/feishu_bitable.py')
+    table.path_manager.get_report_path.return_value = root
+    table.bitable_writer.write_record = Mock(return_value=True)
+    session = types.SimpleNamespace(session_id='board_20260404_100000', sn='board', status='passed',
+                                    mode='standalone', plan_total=10, items=[], total_duration=3,
+                                    summary=types.SimpleNamespace(total=1, passed=1, failed=0, skipped=0))
+    title = card.build_test_report_cards(session)[0]['header']['title']['content']
+    assert '单独测试' in title and '1/10' in title and '不代表整机合格' in title
+    assert table.write_test_session(session)
+    assert table.bitable_writer.write_record.call_args.args[0]['测试方式'] == '单独测试'
+
+
 def test_http_pool_reuses_connections_and_does_not_replay_posts(project, monkeypatch):
     http = sys.modules["feishu_http"]
     monkeypatch.setattr(http, "proxy_bypass", lambda _: True)

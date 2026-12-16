@@ -18,7 +18,8 @@ logger = get_logger(__name__)
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     session_id TEXT PRIMARY KEY, stamp TEXT, sn TEXT, status TEXT, passed INTEGER, total INTEGER,
-    duration REAL, valid INTEGER, has_report INTEGER, has_log INTEGER, signature TEXT
+    duration REAL, valid INTEGER, has_report INTEGER, has_log INTEGER, signature TEXT,
+    mode TEXT NOT NULL DEFAULT 'legacy'
 );
 CREATE INDEX IF NOT EXISTS runs_time ON runs(stamp,session_id);
 CREATE TABLE IF NOT EXISTS items (
@@ -81,6 +82,8 @@ class HistoryIndex:
             if new:
                 db.execute('PRAGMA journal_mode=WAL')
                 db.executescript(_SCHEMA)
+            elif 'mode' not in {col['name'] for col in db.execute('PRAGMA table_info(runs)')}:
+                db.execute("ALTER TABLE runs ADD COLUMN mode TEXT NOT NULL DEFAULT 'legacy'")
             catalog = (root, root.stat().st_mtime_ns if root.is_dir() else None)
             now = monotonic()
             # 首次/手动刷新核对文件指纹。其他进程或手工换了旧文件，最迟一分钟后也能发现。
@@ -92,7 +95,7 @@ class HistoryIndex:
                     if root.is_dir():
                         with os.scandir(root) as entries:
                             for entry in entries:
-                                if entry.is_dir(follow_symlinks=False):
+                                if not entry.name.startswith('.saving-') and entry.is_dir(follow_symlinks=False):
                                     previous = known.pop(entry.name, None)
                                     if full or previous is None or entry.name in self._dirty:
                                         self._index_folder(db, root / entry.name, previous)
@@ -122,7 +125,7 @@ class HistoryIndex:
             return
         report = (folder / f'{sid}.html').is_file()
         log = (folder / f'{sid}.log').is_file()
-        signature = f'v2:{modified}:{stat.st_mtime_ns if stat else 0}:{stat.st_size if stat else 0}:{report}:{log}'
+        signature = f'v3:{modified}:{stat.st_mtime_ns if stat else 0}:{stat.st_size if stat else 0}:{report}:{log}'
         if signature == previous:
             return
         data = None
@@ -142,10 +145,11 @@ class HistoryIndex:
         stamp = session_datetime(sid) or datetime.fromtimestamp(modified / 1e9)
         parts = sid.rsplit('_', 2)
         db.execute('DELETE FROM runs WHERE session_id=?', (sid,))
-        db.execute('INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?,?,?)', (
+        mode = data.get('mode') if data.get('mode') in ('full', 'standalone') else 'legacy'
+        db.execute('INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', (
             sid, stamp.isoformat(' ', timespec='microseconds'), data.get('sn') if isinstance(data.get('sn'), str)
             else (parts[0] if len(parts) == 3 else sid), str(data.get('status') or ''),
-            summary.get('passed'), summary.get('total'), data.get('total_duration'), valid, report, log, signature))
+            summary.get('passed'), summary.get('total'), data.get('total_duration'), valid, report, log, signature, mode))
         counts = Counter()
         items = data.get('items')
         for item in items if isinstance(items, list) else ():

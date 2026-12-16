@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse
 
 from managers import path_manager
 from managers.yaml_comments import dump_yaml_with_labels, parse_yaml_labels
+from port_config import parse_ports
 
 router = APIRouter(tags=["settings"])
 
@@ -317,6 +318,16 @@ async def put_app_settings(payload: dict):
         if field.get("requires_restart"):
             restart_keys.append(key)
 
+    # 设置页只发送改过的字段。先合并两端的最终值，再一次性校验，允许对调端口。
+    if not errors and ('ports.backend' in incoming or 'ports.frontend' in incoming):
+        ports = dict(config.get('ports') or {})
+        for name in ('backend', 'frontend'):
+            if f'ports.{name}' in validated:
+                ports[name] = validated[f'ports.{name}']
+        try:
+            parse_ports(ports)
+        except ValueError as exc:
+            errors.append(str(exc))
     if errors:
         return JSONResponse({"error": "；".join(errors)}, status_code=422)
 

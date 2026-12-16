@@ -1,0 +1,37 @@
+"""启动脚本和两个设置接口共用的端口规则。"""
+
+
+def parse_ports(ports: dict) -> tuple[int, int]:
+    if not isinstance(ports, dict):
+        raise ValueError('请在 ports 下分别填写 backend 和 frontend。')
+
+    def number(key, default, label):
+        value = ports.get(key, default)
+        if not str(value).strip().isdecimal() or not 1 <= int(value) <= 65535:
+            raise ValueError(f'{label}端口要填 1 到 65535 之间的整数。')
+        return int(value)
+
+    backend = number('backend', 8000, '后端')
+    frontend = number('frontend', 5173, '前端')
+    if backend == frontend:
+        raise ValueError(f'前端和后端都用了端口 {backend}，请把其中一个改成其他端口。')
+    return backend, frontend
+
+
+if __name__ == '__main__':
+    # dev.py 用项目解释器运行这里，只把两个数字传回启动脚本。
+    from pathlib import Path
+
+    try:
+        import yaml
+    except ImportError:
+        raise SystemExit('缺少读取配置的依赖，请先运行 uv sync --extra dev。') from None
+
+    path = Path(__file__).resolve().parents[1] / 'configs' / 'global_config.yaml'
+    try:
+        config = yaml.safe_load(path.read_text(encoding='utf-8-sig')) if path.exists() else {}
+        if not isinstance(config, dict):
+            raise ValueError('配置文件内容不是键值表。')
+        print(*parse_ports(config.get('ports', {})))
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise SystemExit(f'请检查 {path}：{exc}') from None

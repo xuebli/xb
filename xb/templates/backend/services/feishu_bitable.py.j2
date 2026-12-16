@@ -45,6 +45,7 @@ BITABLE_TABLE_NAME = "数据汇总"
 BITABLE_FIELDS = [
     {"field_name": "会话ID", "type": FIELD_TEXT},
     {"field_name": "SN", "type": FIELD_TEXT},
+    {"field_name": "测试方式", "type": FIELD_TEXT},
     {"field_name": "测试结果", "type": FIELD_SINGLE_SELECT,
      "property": {"options": [{"name": "通过"}, {"name": "失败"}, {"name": "中断"}]}},
     {"field_name": "通过数", "type": FIELD_NUMBER},
@@ -302,6 +303,7 @@ def write_test_session(session) -> bool:
     fields = {
         "会话ID": session.session_id,
         "SN": session.sn or "(未输入)",
+        "测试方式": '单独测试' if getattr(session, 'mode', 'full') == 'standalone' else '完整测试',
         "测试结果": {"passed": "通过", "failed": "失败"}.get(session.status, "中断"),
         "通过数": summary.passed,
         "失败数": summary.failed,

@@ -48,6 +48,10 @@ class TestSummary(BaseModel):
 class TestSession(BaseModel):
     session_id: str
     revision: str = ""
+    mode: str = 'full'  # full=完整测试，standalone=只测勾选项
+    plan_total: int = 0  # 清单中启用的全部项目数
+    archive_status: str = 'pending'  # 独立于测试结论：pending / saved / failed
+    archive_error: str = ''
     sn: str
     status: str  # ready / running / paused / stopping / stopped / passed / failed
     summary: TestSummary
@@ -93,6 +97,7 @@ class TestDataFile(BaseModel):
 class TestDataSession(BaseModel):
     session_id: str
     sn: str
+    mode: str = 'legacy'
     created_at: str = ""
     updated_at: float
     report_file: str = ""

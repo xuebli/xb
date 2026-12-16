@@ -342,21 +342,35 @@ def _upload_package(packages: list[Path]) -> None:
         version = json.load(f).get("version", "0.0.0")
 
     print("\n[1/2] 上传安装包...")
+    uploaded = {}
     for pkg in packages:
         platform = "windows" if pkg.suffix == ".exe" else "ubuntu"
         output = _upload_with_progress(["upload", str(pkg)])
-        if not output or not output.get("results"):
-            print(f"❌ 上传 {pkg.name} 失败")
-            continue
+        results = output.get("results") if isinstance(output, dict) else None
+        if not results or not isinstance(results, list):
+            raise SystemExit(f"安装包 {pkg.name} 上传失败，已停止发布。请检查网络和飞书配置后重试。")
+        entry = results[0]
+        if (not isinstance(entry, dict) or entry.get("name") != pkg.name or not entry.get("token")
+                or not entry.get("hash") or not entry.get("url") or entry.get("size") != pkg.stat().st_size):
+            raise SystemExit(f"飞书返回的文件信息与 {pkg.name} 不符，已停止发布。")
+        uploaded[platform] = (pkg, entry)
 
-        entry = output["results"][0]
+    if not uploaded:
+        raise SystemExit("没有可发布的安装包，请先构建。")
+    for platform, (pkg, entry) in uploaded.items():
         _build_release_info(platform, version, pkg, entry)
 
-    # 上传版本信息文件
+    # 只上传本次成功生成的版本文件，不能顺带把其他平台的历史版本重新发布。
     print("\n[2/2] 上传版本信息文件...")
-    if _run_upload_script(["upload-info"]) is None:
-        print("❌ 上传版本信息文件失败——客户端将检查不到这个新版本")
-        return
+    output = _run_upload_script(["upload-info", *uploaded])
+    results = output.get("results") if isinstance(output, dict) else None
+    expected = {f"update_{platform}.json" for platform in uploaded}
+    confirmed = set()
+    if isinstance(results, list):
+        confirmed = {row.get("name") for row in results if isinstance(row, dict) and row.get("token")}
+    missing = sorted(expected - confirmed)
+    if missing:
+        raise SystemExit(f"安装包已上传，但版本信息 {', '.join(missing)} 没能发布。请检查网络和飞书权限后重试。")
 
     print("\n" + "=" * 60)
     print("上传完成！")

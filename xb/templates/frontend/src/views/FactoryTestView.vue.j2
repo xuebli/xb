@@ -25,6 +25,8 @@ let unmounted = false
 const isActive = computed(() => ['running', 'paused', 'stopping'].includes(session.value?.status))
 const isPaused = computed(() => session.value?.status === 'paused')
 const isFinished = computed(() => ['passed', 'failed', 'stopped'].includes(session.value?.status))
+const saveFailed = computed(() => session.value?.archive_status === 'failed')
+const selectedCount = computed(() => session.value?.items.filter(item => item.standalone).length || 0)
 
 const currentManualItem = computed(() => {
   if (!isPaused.value || !session.value) return null
@@ -45,7 +47,7 @@ const groups = computed(() => {
 })
 
 async function toggleStandalone(item) {
-  if (loading.value || isActive.value) return
+  if (loading.value || isActive.value || saveFailed.value) return
   loading.value = true
   // 多选模式：勾选几项测几项，互不影响
   const oldValue = item.standalone
@@ -54,11 +56,12 @@ async function toggleStandalone(item) {
 
   try {
     const saved = await factoryTestApi.updateItemStandalone(item.id, newValue, session.value.revision)
-    session.value.revision = saved.revision
+    if (isFinished.value) await loadPlanPreview()
+    else session.value.revision = saved.revision
   } catch (e) {
     item.standalone = oldValue
     alert(`没能保存勾选项：${e.message}`)
-    if (e.status === 409) await loadPlanPreview()
+    if (e.status === 409) await reloadSession()
   } finally {
     loading.value = false
   }
@@ -73,11 +76,16 @@ const summaryText = computed(() => {
 const resultBanner = computed(() => {
   if (!isFinished.value) return null
   const map = {
-    passed: { cls: 'result-pass', text: '✅ 测试通过 PASS' },
-    failed: { cls: 'result-fail', text: '❌ 测试失败 FAIL' },
-    stopped: { cls: 'result-stop', text: '⏹ 测试已停止' },
+    passed: { cls: 'result-pass', text: '完整测试通过 PASS' },
+    failed: { cls: 'result-fail', text: '完整测试未通过 FAIL' },
+    stopped: { cls: 'result-stop', text: '完整测试已停止' },
   }
-  return map[session.value.status]
+  const status = session.value.status
+  if (session.value.mode === 'standalone') {
+    const verdict = { passed: '通过', failed: '未通过', stopped: '已停止' }[status]
+    return { cls: status === 'passed' ? 'result-partial' : map[status].cls, text: `单独测试${verdict}，结果不代表整机合格` }
+  }
+  return map[status]
 })
 
 async function startTest() {
@@ -89,8 +97,21 @@ async function startTest() {
     startPolling()
   } catch (e) {
     alert(`启动测试失败: ${e.message}`)
-    if (e.status === 409) await loadPlanPreview()
+    if (e.status === 409) await reloadSession()
     console.error(e)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function retryReport() {
+  if (loading.value || !saveFailed.value) return
+  loading.value = true
+  try {
+    session.value = await factoryTestApi.retryReport(session.value)
+  } catch (e) {
+    alert(`没能确认报告是否保存成功：${e.message}`)
+    if (e.status === 409) await reloadSession()
   } finally {
     loading.value = false
   }
@@ -163,6 +184,7 @@ async function loadPlanPreview() {
   session.value = {
     status: 'ready',
     revision: plan.revision,
+    plan_total: plan.total_items,
     summary: { total: plan.total_items, passed: 0, failed: 0, pending: plan.total_items, skipped: 0 },
     items: plan.items,
     logs: [],
@@ -177,12 +199,14 @@ async function onCsvSaved() {
   }
 }
 
-onMounted(async () => {
+async function reloadSession(showLast = false) {
   try {
     const current = await factoryTestApi.getCurrentSession()
     if (unmounted) return
-    if (current && current.status !== 'ready') {
+    if (current && current.status !== 'ready' && (showLast || current.archive_status === 'failed' ||
+        ['running', 'paused', 'stopping'].includes(current.status))) {
       session.value = current
+      if (isActive.value || saveFailed.value) sn.value = current.sn
       if (['running', 'paused', 'stopping'].includes(current.status)) startPolling()
     } else {
       await loadPlanPreview()
@@ -191,7 +215,9 @@ onMounted(async () => {
     alert(`加载测试计划失败: ${e.message}`)
     console.error(e)
   }
-})
+}
+
+onMounted(() => reloadSession(true))
 
 onBeforeUnmount(() => {
   unmounted = true
@@ -206,26 +232,39 @@ onBeforeUnmount(() => {
         v-model="sn"
         class="sn-input"
         placeholder="板卡序列号 SN（核对序列号时必填）"
-        :disabled="isActive"
+        :disabled="isActive || saveFailed"
       />
 [% if enable_feishu_notify or enable_feishu_bitable %]
       <label class="notify-check" title="勾选后本轮测试完成时推送飞书（群通知卡片/附件、多维表格上传，以配置为准）">
-        <input v-model="notifyFeishu" type="checkbox" :disabled="isActive" />
+        <input v-model="notifyFeishu" type="checkbox" :disabled="isActive || saveFailed" />
         飞书通知
       </label>
 [% endif %]
-      <button class="btn btn-start" :disabled="!session || isActive || loading" @click="startTest">
+      <button class="btn btn-start" :disabled="!session || isActive || loading || saveFailed" @click="startTest">
         ▶ 开始测试
       </button>
       <button class="btn btn-stop" :disabled="!isActive" @click="stopTest">⏹ 停止</button>
-      <button class="btn btn-plain" :disabled="isActive" @click="csvEditorRef?.open()">📝 编辑测试项</button>
+      <button class="btn btn-plain" :disabled="isActive || saveFailed || loading" @click="csvEditorRef?.open()">📝 编辑测试项</button>
       <span class="summary-text">{{ summaryText }}</span>
     </div>
 
     <CsvEditor ref="csvEditorRef" @saved="onCsvSaved" />
 
-    <div v-if="resultBanner" class="result-banner" :class="resultBanner.cls">
+    <div v-if="selectedCount" class="selection-note">
+      单独测试：清单共 {{ session.plan_total }} 项，本轮只测勾选的 {{ selectedCount }} 项。取消全部勾选即可恢复完整测试。
+    </div>
+
+    <div v-if="saveFailed" role="alert" class="save-failed">
+      <div>
+        <strong>报告保存失败 · {{ resultBanner?.text }}</strong>
+        <p>结果暂存在主机内存中，请勿关闭程序。检查磁盘空间和写入权限后重新保存，无需重新测试。</p>
+        <p>{{ session.archive_error }}</p>
+      </div>
+      <button class="btn retry-report" :disabled="loading" @click="retryReport">{{ loading ? '正在保存…' : '重新保存' }}</button>
+    </div>
+    <div v-else-if="resultBanner" class="result-banner" :class="resultBanner.cls">
       {{ resultBanner.text }}
+      <span v-if="session.archive_status === 'saved'" class="result-duration">报告已保存</span>
       <span v-if="session?.total_duration" class="result-duration">耗时 {{ session.total_duration }}s</span>
     </div>
 
@@ -246,7 +285,7 @@ onBeforeUnmount(() => {
 
     <div class="content-grid">
       <div class="groups-col">
-        <TestGroupTable v-for="g in groups" :key="`${session?.session_id || 'preview'}:${g.title}`" :group="g" :disabled="isActive || loading" @toggle-standalone="toggleStandalone" />
+        <TestGroupTable v-for="g in groups" :key="`${session?.session_id || 'preview'}:${g.title}`" :group="g" :disabled="isActive || loading || saveFailed" @toggle-standalone="toggleStandalone" />
       </div>
       <TestLogPanel :logs="session?.logs || []" />
     </div>
@@ -269,13 +308,15 @@ onBeforeUnmount(() => {
 
 .control-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-bottom: 14px;
 }
 
 .sn-input {
-  flex: 0 0 320px;
+  flex: 0 1 320px;
+  min-width: 0;
   padding: 10px 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -324,6 +365,16 @@ onBeforeUnmount(() => {
 .result-pass { background: var(--green-soft); color: var(--green); border: 2px solid var(--green); }
 .result-fail { background: rgba(239, 68, 68, 0.14); color: #dc2626; border: 2px solid #ef4444; }
 .result-stop { background: var(--amber-soft); color: var(--amber); border: 2px solid var(--amber); }
+.selection-note { color: var(--text-h); margin: 0 0 12px; font-size: 14px; }
+.result-partial { background: var(--blue-soft); color: var(--text-h); }
+.save-failed {
+  display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+  background: var(--amber-soft); color: var(--text-h); padding: 16px; margin-bottom: 14px;
+  border: 1px solid var(--amber); border-radius: var(--radius); overflow-wrap: anywhere;
+}
+.save-failed strong { font-size: 18px; }
+.save-failed p { margin: 6px 0 0; font-size: 14px; }
+.retry-report { background: var(--accent-dark); }
 
 .result-duration {
   font-size: 14px;

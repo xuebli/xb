@@ -14,15 +14,22 @@ from .history_index import history_index
 class DashboardService:
     """聚合历史测试结果，产出看板数据。"""
 
-    def get_dashboard(self, *, refresh=False) -> dict:
+    def get_dashboard(self, *, refresh=False, mode='') -> dict:
         stats, legacy = self._init_item_stats(TestDefinition().get_plan().items)
         with history_index.read(refresh=refresh) as db:
-            total, passed, average = db.execute("SELECT count(*), coalesce(sum(status='passed'),0), "
-                "avg(nullif(duration,0)) FROM runs WHERE valid=1").fetchone()
+            counts = dict(db.execute('SELECT mode, count(*) FROM runs WHERE valid=1 GROUP BY mode'))
+            # 全部是未标注的老记录时，仍能看到历史统计；单独测试绝不计入整机通过率。
+            if not mode:
+                mode = 'legacy' if set(counts) == {'legacy'} else 'full'
+            total = counts.get(mode, 0)
+            passed, average = db.execute("SELECT coalesce(sum(status='passed'),0), "
+                "avg(nullif(duration,0)) FROM runs WHERE valid=1 AND mode=?", (mode,)).fetchone()
             trend = [self._trend_point(dict(row)) for row in db.execute(
-                'SELECT session_id,sn,status,total,passed FROM runs WHERE valid=1 ORDER BY stamp DESC,session_id DESC LIMIT 30')]
+                'SELECT session_id,sn,status,total,passed FROM runs WHERE valid=1 AND mode=? '
+                'ORDER BY stamp DESC,session_id DESC LIMIT 30', (mode,))]
             for category, name, command, status, n in db.execute(
-                    'SELECT category,name,command_key,status,sum(count) FROM items GROUP BY category,name,command_key,status'):
+                    'SELECT category,name,command_key,items.status,sum(count) FROM items JOIN runs USING(session_id) '
+                    'WHERE valid=1 AND mode=? GROUP BY category,name,command_key,items.status', (mode,)):
                 key = (category, name, command) if command is not None else legacy.get((category, name))
                 if key in stats:
                     stats[key][status] += n
@@ -30,6 +37,8 @@ class DashboardService:
         trend.reverse()   # 图表按时间正序
         latest = trend[-1] if trend else {}
         return {
+            'mode': mode,
+            'mode_counts': counts,
             "summary": {
                 "total_runs": total,
                 "passed_runs": passed,

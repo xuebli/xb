@@ -3,12 +3,13 @@ import html
 import json
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from managers import get_logger, path_manager
 from schemas.factory_test import TestItem, TestSession
 from services.session_id import session_datetime
 from .history_index import history_index
-from .result_presentation import format_log_text, present_report, run_status_text
+from .result_presentation import MODE_NAMES, format_log_text, present_report, run_status_text
 
 logger = get_logger(__name__)
 
@@ -57,18 +58,20 @@ REPORT_CSS = """
 class ReportService:
     def generate(self, session: TestSession) -> Path:
         session_dir = path_manager.get_report_path(session.session_id)
-        session_dir.mkdir(parents=True, exist_ok=False)  # 绝不写进已有报告目录
-        html_path = session_dir / f"{session.session_id}.html"
-        log_path = session_dir / f"{session.session_id}.log"
-        html_path.write_text(self._render_html(session), encoding="utf-8")
-        log_path.write_text(self._render_log(session), encoding="utf-8")
-        # 结构化结果：数据看板聚合用（dashboard.py 只读它，不解析 HTML）
-        pending = session_dir / "result.json.tmp"
-        pending.write_text(
-            json.dumps(self._result_record(session), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        pending.replace(session_dir / "result.json")
+        session_dir.parent.mkdir(parents=True, exist_ok=True)
+        html_name = f"{session.session_id}.html"
+        # 同一文件系统里先写完三份文件再一起发布。失败后仍能用原编号保存。
+        with TemporaryDirectory(dir=session_dir.parent, prefix='.saving-') as scratch:
+            pending = Path(scratch) / 'report'
+            pending.mkdir()
+            (pending / html_name).write_text(self._render_html(session), encoding='utf-8')
+            (pending / f'{session.session_id}.log').write_text(self._render_log(session), encoding='utf-8')
+            (pending / 'result.json').write_text(
+                json.dumps(self._result_record(session), ensure_ascii=False, indent=2), encoding='utf-8')
+            if session_dir.exists() or session_dir.is_symlink():
+                raise FileExistsError(f'已有同名记录，未覆盖：{session_dir}')
+            pending.rename(session_dir)
+        html_path = session_dir / html_name
         history_index.changed(session.session_id)
         logger.info(f"已生成测试报告: {html_path}")
         return html_path
@@ -78,6 +81,8 @@ class ReportService:
         """看板聚合的最小必要字段：状态、耗时、每项结果。"""
         return {
             "session_id": session.session_id,
+            "mode": session.mode,
+            "plan_total": session.plan_total,
             "sn": session.sn,
             "status": session.status,
             "total_duration": session.total_duration,
@@ -107,6 +112,11 @@ class ReportService:
         status_mark, overall_color = {"passed": ("PASS", "#2e7d32"), "failed": ("FAIL", "#d32f2f"),
                                       "stopped": ("未测完", "#555")}[status]
         stamp_class, overall_class = f"{status}-stamp", f"overall-{status}"
+        mode = MODE_NAMES[session.mode]
+        scope = f'{mode}结果'
+        if session.mode == 'standalone':
+            scope = f'单独测试（勾选 {total}/{session.plan_total} 项，结果不代表整机合格）'
+            status_mark = '勾选项'
         failed_summary = self._render_failed_summary(session.items)
         rows = "".join(self._render_item_row(index, item) for index, item in enumerate(session.items, start=1))
         test_time = self._parse_session_time(session.session_id) or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -118,11 +128,11 @@ class ReportService:
 <head>
     <meta charset="UTF-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
-    <title>{html.escape(BOARD_NAME)}测试报告 - {sn}</title>
+    <title>{html.escape(BOARD_NAME)} · {mode}报告 - {sn}</title>
     <style>{REPORT_CSS}</style>
 </head>
 <body>
-    <div class="stamp {stamp_class}"><div class="stamp-text"><div class="stamp-main">{status_text}</div><div class="stamp-sub">整体测试结果</div></div></div>
+    <div class="stamp {stamp_class}"><div class="stamp-text"><div class="stamp-main">{status_text}</div><div class="stamp-sub">{mode}结果</div></div></div>
     <div class="header"><h1>{html.escape(BOARD_NAME)}测试报告</h1><p style="font-size: 1.4em; font-weight: bold; margin-top: 10px;">PCBA SN号: {sn}</p><p>测试时间: {html.escape(test_time)}</p></div>
     <div class="summary">
         <h2>测试概览</h2>
@@ -134,7 +144,7 @@ class ReportService:
             <div class="stat-item"><span class="stat-value">{success_rate}%</span><span>通过率</span></div>
             <div class="stat-item"><span class="stat-value">{total_duration}s</span><span>总耗时</span></div>
         </div>
-        <div class="overall-result {overall_class}"><h2 class="overall-title" style="color: {overall_color}">整体测试结果: <span style="font-size: 1.2em;">{status_mark} {status_text}</span></h2></div>
+        <div class="overall-result {overall_class}"><h2 class="overall-title" style="color: {overall_color}">{scope}：<span style="font-size: 1.2em;">{status_mark} {status_text}</span></h2></div>
     </div>
     {failed_summary}
     <h2>详细测试结果</h2>
@@ -191,7 +201,7 @@ class ReportService:
         header = [
             f"测试记录编号：{session.session_id}",
             f"设备序列号（SN）：{session.sn or '未填写'}",
-            f"本轮结果：{run_status_text(session.status)}",
+            f"本轮结果：{MODE_NAMES[session.mode]}{run_status_text(session.status)}",
             f"共 {session.summary.total} 项：通过 {session.summary.passed} 项，"
             f"未通过 {session.summary.failed} 项，跳过 {session.summary.skipped} 项。",
             f"共用 {session.total_duration:g} 秒。",
@@ -201,6 +211,8 @@ class ReportService:
             "=" * 80,
             "",
         ]
+        if session.mode == 'standalone':
+            header.insert(3, f'本轮只测勾选的 {session.summary.total}/{session.plan_total} 项，结果不代表整机合格。')
         return "\n".join(header + [format_log_text(entry) for entry in session.logs]) + "\n"
 
     @staticmethod

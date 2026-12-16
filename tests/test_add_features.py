@@ -1,7 +1,10 @@
 """xb add 扩展能力测试：YAML 顶层键追加、文件删除语义、全特性矩阵、verify 探测。"""
 
 import http.server
+import io
+import json
 import threading
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -165,10 +168,56 @@ def test_all_features_stack_without_conflict(tmp_path):
 def test_verify_detects_server_errors(tmp_path, monkeypatch, health, feature, ok):
     process = Mock(return_value=Mock(returncode=0))
     monkeypatch.setattr('xb.utils.feature_adder.subprocess.run', process)
+    _mock_schema(monkeypatch, {"/api/factory-test/plan": {"get": {}}})
     monkeypatch.setattr('xb.utils.feature_adder._poll_status', Mock(side_effect=[health, feature]))
     passed, _ = verify_startup(tmp_path, '/api/factory-test/plan', Mock())
     assert passed is ok
     assert process.call_args.args[0][-1] == 'stop'
+
+
+def _mock_schema(monkeypatch, routes):
+    paths = {"/api/health": {"get": {}}, **routes}
+    response = io.BytesIO(json.dumps({"paths": paths}).encode())
+    monkeypatch.setattr("xb.utils.feature_adder.urllib.request.urlopen", Mock(return_value=response))
+
+
+@pytest.mark.parametrize("status", [200, 401])
+def test_verify_rejects_missing_feature_despite_fallback(tmp_path, monkeypatch, status):
+    _mock_schema(monkeypatch, {"/{full_path}": {"get": {}}})
+    monkeypatch.setattr("xb.utils.feature_adder.subprocess.run", Mock(return_value=Mock(returncode=0)))
+    monkeypatch.setattr("xb.utils.feature_adder._poll_status", Mock(return_value=status))
+    passed, note = verify_startup(tmp_path, "/api/factory-test/plan", Mock())
+    assert not passed and "/api/factory-test/plan" in note
+
+
+def test_notify_verification_does_not_send_anything(tmp_path, monkeypatch):
+    _mock_schema(monkeypatch, {"/api/notify/test": {"post": {}}})
+    monkeypatch.setattr("xb.utils.feature_adder.subprocess.run", Mock(return_value=Mock(returncode=0)))
+    poll = Mock(return_value=200)
+    monkeypatch.setattr("xb.utils.feature_adder._poll_status", poll)
+    assert verify_startup(tmp_path, "/api/notify/test", Mock())[0]
+    poll.assert_called_once_with("http://127.0.0.1:8000/api/health", timeout_s=60)
+
+
+def test_verify_partial_start_only_cleans_its_own_pid_files(tmp_path, monkeypatch):
+    ordinary = tmp_path / 'datas/pids/backend.pid'
+    ordinary.parent.mkdir(parents=True)
+    ordinary.write_text('existing')
+
+    def launch(command, *, env, **kwargs):
+        pid = Path(env['XB_VERIFY_PID_DIR']) / 'backend.pid'
+        if command[-1] == 'start':
+            pid.write_text('new')
+            return Mock(returncode=1, stderr='前端依赖缺失', stdout='')
+        assert pid.read_text() == 'new'
+        pid.unlink()
+        return Mock(returncode=0)
+
+    run = Mock(side_effect=launch)
+    monkeypatch.setattr('xb.utils.feature_adder.subprocess.run', run)
+    passed, note = verify_startup(tmp_path, None, Mock())
+    assert not passed and '前端依赖缺失' in note
+    assert run.call_count == 2 and ordinary.read_text() == 'existing'
 
 
 def test_poll_status_live_and_404():

@@ -101,6 +101,7 @@ class TemplateEngine:
         (backend_dir / "managers").mkdir(exist_ok=True)
 
         self._render_template("backend/main.py.j2", backend_dir / "main.py", context)
+        self._render_template("backend/port_config.py.j2", backend_dir / "port_config.py", context)
         self._render_template(
             "backend/backend_build.py.j2", backend_dir / "backend_build.py", context
         )

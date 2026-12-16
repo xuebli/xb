@@ -28,7 +28,8 @@ def rendered(tmp_path):
     with patch.dict(sys.modules, {
         'managers': managers,
         'fastapi': SimpleNamespace(APIRouter=lambda **kw: router, HTTPException=HttpError, Request=object),
-        'fastapi.responses': SimpleNamespace(RedirectResponse=Mock, JSONResponse=Mock),
+        'fastapi.responses': SimpleNamespace(RedirectResponse=Mock, JSONResponse=lambda content, status_code=200:
+                                             SimpleNamespace(content=content, status_code=status_code)),
     }), patch.object(sys, 'path', [str(root / 'backend'), *sys.path]):
         managers.path_manager = importlib.import_module('managers.path_manager').path_manager
         api = importlib.import_module('api')
@@ -78,3 +79,16 @@ def test_only_modified_ports_need_restart(rendered):
         if not changes and values['auth.required']:
             assert config.read_bytes() == before
         values = result['values']
+
+
+def test_port_conflict_rejects_entire_settings_change(rendered):
+    _, settings, root = rendered
+    config = root / 'configs/global_config.yaml'
+    before = config.read_bytes()
+    for values in ({'ports.backend': '5173', 'auth.required': False}, {'ports.frontend': 8000},
+                   {'ports.backend': 9000, 'ports.frontend': '9000'}):
+        error = asyncio.run(settings.put_app_settings({'values': values}))
+        assert error.status_code == 422 and '端口' in error.content['error']
+        assert config.read_bytes() == before
+    result = asyncio.run(settings.put_app_settings({'values': {'ports.backend': 5173, 'ports.frontend': 8000}}))
+    assert result['restart_required'] == ['ports.backend', 'ports.frontend']

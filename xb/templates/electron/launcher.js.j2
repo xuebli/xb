@@ -51,7 +51,7 @@ function writeBackendPort(value) {
     if (!fs.existsSync(file)) {
         fs.writeFileSync(
             file,
-            `ports:\n  backend: ${value}   # 后端端口\n  frontend: 8001   # 前端端口\n`,
+            `ports:\n  backend: ${value}   # 后端端口\n  frontend: [[ frontend_port ]]   # 前端端口\n`,
             'utf-8'
         );
         return;
@@ -185,6 +185,9 @@ function saveBackendPort(port) {
     const value = Number(port);
     if (!Number.isInteger(value) || value < 1 || value > 65535) {
         return { ok: false, message: '端口号必须是 1-65535 的整数' };
+    }
+    if (value === readPort('frontend', [[ frontend_port ]])) {
+        return { ok: false, message: `前端已使用端口 ${value}，请给后端选一个不同的端口。` };
     }
     writeBackendPort(value);
     return { ok: true, message: `已保存后端端口 ${value}，正在重新检查...` };

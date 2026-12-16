@@ -133,7 +133,8 @@ defineExpose({ open })
               <tr v-for="(row, index) in rows" :key="index">
                 <td class="row-index">{{ index + 1 }}</td>
                 <td v-for="header in editableHeaders" :key="header">
-                  <select v-if="header === '是否测试' || header === '是否隐藏'" v-model="row[header]">
+                  <select v-if="header === '是否测试' || header === '是否隐藏' || (header === '是否单独测试' && !['是', '否'].includes(row[header]))" v-model="row[header]">
+                    <option v-if="!['是', '否'].includes(row[header])" disabled :value="row[header]">{{ row[header] }}（请修改）</option>
                     <option value="是">是</option>
                     <option value="否">否</option>
                   </select>

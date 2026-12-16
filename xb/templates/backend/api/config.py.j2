@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from managers import path_manager, get_logger
 from managers.yaml_comments import dump_yaml_with_labels, parse_yaml_labels
+from port_config import parse_ports
 
 
 router = APIRouter()
@@ -124,6 +125,10 @@ async def get_settings():
 @router.post("/settings")
 async def save_settings(req: AppSettingsRequest):
     """保存 UI 配置项；可热重载的配置保存后立即 reload。"""
+    try:
+        parse_ports(req.ports.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         config, config_file = _load_global_config_for_write()
 

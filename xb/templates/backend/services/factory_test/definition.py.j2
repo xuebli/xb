@@ -47,6 +47,7 @@ class TestDefinition:
 
     def get_plan(self) -> TestPlan:
         rows = self._load_rows()
+        self._validate_flags(rows)
         groups: list[TestGroup] = []
         group_index: dict[str, TestGroup] = {}
         ordered_items: list[TestItem] = []
@@ -105,12 +106,13 @@ class TestDefinition:
             return self._write_rows(rows)
 
     def _write_rows(self, rows):
+        normalized_rows = [self._normalize_row(row) for row in rows]
+        self._validate_flags(normalized_rows)
         csv_path = path_manager.get_config_path(self.CSV_FILE)
         csv_path.parent.mkdir(parents=True, exist_ok=True)
         if csv_path.exists():
             shutil.copy2(csv_path, csv_path.with_suffix(".csv.bak"))
 
-        normalized_rows = [self._normalize_row(row) for row in rows]
         pending = NamedTemporaryFile('w', encoding='utf-8', newline='', dir=csv_path.parent, delete=False)
         try:
             with pending:
@@ -136,6 +138,14 @@ class TestDefinition:
             if duplicates:
                 raise ValueError(f"测试项 CSV 存在重复列: {', '.join(duplicates)}")
             return [self._normalize_row(row) for row in reader]
+
+    @staticmethod
+    def _validate_flags(rows):
+        for index, row in enumerate(rows, 1):
+            for field in ('是否测试', '是否隐藏', '是否单独测试'):
+                if row[field] not in ('是', '否'):
+                    raise ValueError(f'测试清单第 {index} 行「{field}」填了「{row[field]}」。'
+                                     '请在「编辑测试项」中改成「是」或「否」。')
 
     @staticmethod
     def _normalize_row(row: dict[str, str]) -> dict[str, str]:

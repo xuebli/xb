@@ -243,6 +243,9 @@ def add(
 
     _print_result(result, spec, will_commit=commit and not result.dry_run)
 
+    if result.verified is False:
+        raise click.ClickException("启动验证失败。请按上面的提示检查，改动保留在工作区。")
+
     if not result.dry_run and inferred:
         console.print("[green]→[/green] 已补写 .xb.json 项目清单")
 

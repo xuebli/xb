@@ -73,8 +73,9 @@ csv 产测：勾选「飞书通知」跑完一轮后自动写入（与群通知�
 
 | 表格列 | 来源 | 说明 |
 |---|---|---|
-| 会话ID | `session.session_id` | sn_YYYYMMDD_HHMMSS |
+| 会话ID | `session.session_id` | 每轮唯一的测试记录编号 |
 | SN | `session.sn` | 未输入显示「(未输入)」 |
+| 测试方式 | `session.mode` | 完整测试 / 单独测试；统计整机合格率时请选择完整测试 |
 | 测试结果 | `session.status` | passed→通过 / failed→失败 / 其他→中断 |
 | 通过数/失败数/跳过数 | `session.summary` | 引擎统计 |
 | 总耗时 | `session.total_duration` | 秒 |

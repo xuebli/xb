@@ -206,6 +206,29 @@ def test_manual_repeat_and_stopped_report_keep_separate_archives(history, monkey
     assert len(list(reports.glob('*/result.json'))) == 2
 
 
+@pytest.mark.parametrize('flag', ['是否测试', '是否隐藏', '是否单独测试'])
+def test_invalid_switch_rejects_save_and_prevents_partial_run(history, flag):
+    del sys.modules['services.factory_test.definition']
+    definition = importlib.import_module('services.factory_test.definition').TestDefinition()
+    rows = [{'测试功能': name, '指令键': 'delay:0'} for name in ('红灯', '绿灯')]
+    original = definition.save_csv_rows(rows)
+    rows[1][flag] = 'Y'
+    with pytest.raises(ValueError, match=f'第 2 行.*{flag}.*Y'):
+        definition.save_csv_rows(rows)
+    assert definition.get_csv_data().revision == original.revision
+    path = history[0].parents[1] / 'configs/test_plan.csv'
+    with path.open('w', encoding='utf-8', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=original.headers)
+        writer.writeheader()
+        writer.writerows(rows)
+    with pytest.raises(ValueError, match=flag):
+        definition.get_plan()
+    # 仍能在编辑器中加载旧清单并修正，不能要求操作员手改文件。
+    invalid = definition.get_csv_data()
+    definition.save_csv_rows(original.rows, revision=invalid.revision)
+    assert definition.get_plan().total_items == 2
+
+
 def test_reordered_plan_and_delayed_manual_actions(history):
     del sys.modules['services.factory_test.definition']
     definition = importlib.import_module('services.factory_test.definition').TestDefinition()
@@ -273,3 +296,83 @@ def test_stop_inside_last_command(history):
     assert result.status == 'stopped' and result.summary.skipped == 1
     assert records.list_records()['records'][0]['status'] == 'stopped'
     assert dashboard.get_dashboard()['summary']['passed_runs'] == 0
+
+
+def _runner_with_two_items():
+    model = sys.modules['schemas.factory_test'].TestItem
+    items = [model(id=str(i), name=name, category='测量', method='', command_key='read', status='pending',
+                   manual_stage='', standalone=i == 0, pass_standard='OK') for i, name in enumerate(['电压', '电流'])]
+    registry = importlib.import_module('services.factory_test.command_executor').CommandRegistry()
+    registry.register('read', lambda item_id, **_: 'OK' if item_id == '0' else 'NOK')
+    definition = SimpleNamespace(get_plan=lambda: SimpleNamespace(items=items, source='test.csv'))
+    return importlib.import_module('services.factory_test.runner').TestRunner(definition, registry)
+
+
+def test_standalone_is_separate_from_full_and_legacy(history):
+    reports, dashboard, data, _ = history
+    runner = _runner_with_two_items()
+    partial = runner.run_once('AB/01:23')
+    assert partial.status == 'passed' and partial.mode == 'standalone' and partial.plan_total == 2
+    assert dashboard.get_dashboard()['summary']['total_runs'] == 0
+    detail = data.get_session(partial.session_id)
+    assert detail.sn == data.list_sessions()[0].sn == 'AB/01:23'
+    assert detail.mode == 'standalone'
+    assert '整机合格' in detail.report_html and 'PASS 通过' not in detail.report_html
+    assert '单独测试' in detail.log_text
+    runner.definition.get_plan().items[0].standalone = False
+    runner.reset_control()
+    full = runner.run_once('S2')
+    assert full.mode == 'full' and full.status == 'failed'
+    legacy = reports / 'OLD_20260102_123456'
+    legacy.mkdir()
+    (legacy / 'result.json').write_text('{"status":"passed"}')
+    whole = dashboard.get_dashboard(refresh=True)
+    assert whole['mode_counts'] == {'full': 1, 'standalone': 1, 'legacy': 1}
+    assert whole['summary']['pass_rate'] == 0
+    assert whole['item_stats'][0]['total'] == 1
+    assert [p['session_id'] for p in whole['trend']] == [full.session_id]
+    assert dashboard.get_dashboard(mode='standalone')['summary']['pass_rate'] == 100
+    assert data.list_records(mode='full')['total'] == 1
+    assert data.list_records()['total'] == 3
+    csv_text = data.export_records_csv(mode='standalone')
+    assert '单独测试' in csv_text and 'AB/01:23' in csv_text and 'S2' not in csv_text
+    assert data.get_session(full.session_id).mode == 'full'
+
+
+def test_retry_archive_after_partial_write_preserves_measurement(history):
+    reports, dashboard, records, _ = history
+    runner = _runner_with_two_items()
+    control = importlib.import_module('services.factory_test.test_control').TestControlService(runner)
+    read = Mock(return_value='OK')
+    runner.registry.register('read', read)
+    original = Path.write_text
+
+    def fail_last_file(path, *args, **kwargs):
+        if path.name == 'result.json':
+            assert records.list_records()['total'] == 0
+            raise OSError('模拟磁盘空间不足')
+        return original(path, *args, **kwargs)
+
+    try:
+        with patch.object(Path, 'write_text', fail_last_file):
+            sid = control.start('SN01').session_id
+            result = control._future.result(5)
+            assert result.status == 'passed' and result.archive_status == 'failed'
+            assert '磁盘空间不足' in control.get_current().archive_error
+            with pytest.raises(RuntimeError, match='重新保存'):
+                control.start('SN02')
+            with pytest.raises(RuntimeError):
+                control.retry_report('other')
+            assert control.retry_report(sid).archive_status == 'failed'
+        assert not list(reports.iterdir())
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            saved = list(pool.map(control.retry_report, [sid, sid]))
+        assert all(s.archive_status == 'saved' and not s.archive_error for s in saved)
+        assert control.get_current().archive_status == 'saved'
+        assert read.call_count == 1 and len(list((reports / sid).iterdir())) == 3
+        assert records.list_records()['total'] == 1
+        assert dashboard.get_dashboard(mode='standalone')['summary']['passed_runs'] == 1
+        control.start('SN02')
+        assert control._future.result(5).archive_status == 'saved'
+    finally:
+        control._executor.shutdown()

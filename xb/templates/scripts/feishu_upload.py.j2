@@ -4,7 +4,7 @@
 
 用法：
   上传文件：python scripts/feishu_upload.py upload <文件路径> [文件路径2 ...] [--json]
-  上传版本信息：python scripts/feishu_upload.py upload-info [--json]
+  上传版本信息：python scripts/feishu_upload.py upload-info [ubuntu] [windows] [--json]
 
 加 --json 时，进度信息走 stderr，stdout 只输出一份 JSON 结果，供 build.py 解析。
 
@@ -566,7 +566,7 @@ def upload_files(file_paths: list[Path]) -> list:
     return results
 
 
-def upload_update_info() -> list:
+def upload_update_info(platforms: list[str] | None = None) -> list:
     """上传版本信息文件。
 
     upload_all 不会覆盖同名文件而是新建一份；上传端通常没有列举文件夹权限，
@@ -589,7 +589,8 @@ def upload_update_info() -> list:
         return []
 
     results = []
-    for platform in ["ubuntu", "windows"]:
+    # build.py 指定刚刚构建的平台。保留手工执行 upload-info 不带参数时的行为。
+    for platform in platforms or ["ubuntu", "windows"]:
         # 只上传 build.py 生成的 datas 版（含 version/package 等动态字段）。
         # configs/config_changes.json 仅存配置迁移说明，绝不能作为上传源——
         # 它不含 version/package，传上去会以最新 modified_time 顶掉飞书上的
@@ -642,11 +643,13 @@ def main():
             sys.exit(1)
 
     elif command == "upload-info":
-        # 上传版本信息文件
-        results = upload_update_info()
+        platforms = list(dict.fromkeys(argv[1:]))
+        if set(platforms) - {"ubuntu", "windows"}:
+            sys.exit("请指定 ubuntu 或 windows，例如：python scripts/feishu_upload.py upload-info ubuntu")
+        results = upload_update_info(platforms)
         if JSON_MODE:
             print(json.dumps({"results": results}, ensure_ascii=False))
-        if not results:
+        if not results or (platforms and len(results) != len(platforms)):
             sys.exit(1)
 
     else:

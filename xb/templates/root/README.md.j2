@@ -165,7 +165,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 访问地址：前端 `http://127.0.0.1:<frontend端口>`、后端
 `http://127.0.0.1:<backend端口>`、文档 `/docs`；端口以
-`configs/global_config.yaml` 的 `ports` 段为准并可在其中修改。
+`configs/global_config.yaml` 的 `ports` 段为准并可在其中修改。前后端要用不同的端口。`dev.py` 优先用项目的 `.venv` 读配置，系统 Python 不需要另装 PyYAML。用 `./dev.py status` 可以查看配置的端口。
 Vite 和 FastAPI 默认监听 `0.0.0.0`。其他工位访问时，把地址中的 `127.0.0.1` 换成主机的局域网 IP 即可。
 
 dev.py 失败时可手动分步启动定位问题：`uv sync --extra dev` 后
@@ -264,8 +264,8 @@ open.feishu.cn 时，改 `auth.feishu_base_url` 即可，不用动代码。
 [% if enable_csv_test %]
 ## CSV 测试引擎
 
-测试项在 `configs/test_plan.csv` 维护（前端可可视化编辑），「产测」页执行，
-每轮自动归档 HTML 报告与日志，「历史报告」弹窗查看。内置控制流指令
+在「产测」页点「编辑测试项」维护 `configs/test_plan.csv`。每轮自动保存 HTML 报告与日志，
+可以在「看板」查看记录，分别统计完整测试和单独测试。内置控制流指令
 （delay/人工确认/准备确认），硬件指令在
 `backend/services/factory_test/commands.py` 注册。
 

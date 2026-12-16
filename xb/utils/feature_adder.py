@@ -12,6 +12,8 @@
   - 收尾可按 --verify 启动开发环境探测后端健康端点与特性路由
 """
 
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -45,8 +47,7 @@ class FeatureSpec:
     # 新特性代码依赖的基础设施符号（文件, 符号）：老项目基础设施版本过旧时
     # 树差分发现不了（该文件模板侧无特性增量），需显式检查并提示补齐
     required_symbols: tuple[tuple[str, str], ...] = ()
-    # --verify 时探测的特性端点（任何非 404 响应即视为路由已注册，
-    # 401=登录墙拦截、405=方法不对但都证明路由存在）
+    # --verify 对照 FastAPI 接口清单核实路径和请求方式，再探测只读接口。
     health_endpoint: str | None = None
 
 
@@ -133,10 +134,10 @@ SYNC_EXCLUDE_FILES = {
 }
 SYNC_EXCLUDE_PREFIXES = ("electron/resources/icons/",)
 
-# 上次同步到的纯净模板缓存：sync/add 完成后把 theirs 渲染树快照到这里，
-# 作为下次 sync 的基准（base）。没有它才退回首个 commit——基准固定在过去
-# 会导致模板增量被反复重放（重复合并噪音、已裁决文件被重新打上冲突标记）
+# 只有 sync 会刷新整棵模板树。首次 sync 前，add 的增量叠加在首个 commit 上，
+# 不能用整棵新模板冒充旧项目的基准，也不能把用户业务代码存进模板缓存。
 SYNC_CACHE_DIR = ".xb/cache"
+ADD_CACHE_DIR = ".xb/added"
 
 _TOP_KEY_RE = re.compile(r"^[A-Za-z_][\w\-]*:")
 
@@ -555,8 +556,6 @@ def _post_install(project_dir: Path, *, uv_sync: bool, npm_dirs: list[str], cons
                 "[yellow]⚠[/yellow]  uv sync 失败，请稍后手动执行 [cyan]uv sync --all-extras[/cyan]"
             )
     if npm_dirs and shutil.which("npm"):
-        import os
-
         npm_command = "npm.cmd" if os.name == "nt" and shutil.which("npm.cmd") else "npm"
         for sub in npm_dirs:
             console.print(f"[green]→[/green] {sub}/package.json 已更新，执行 npm install ...")
@@ -603,57 +602,74 @@ def _backend_port(project_dir: Path) -> int:
     try:
         data = yaml.safe_load(config.read_text(encoding="utf-8")) or {}
         port = (data.get("ports") or {}).get("backend")
-        if isinstance(port, int):
-            return port
-    except (OSError, yaml.YAMLError):
+        if str(port).strip().isdecimal() and 1 <= int(port) <= 65535:
+            return int(port)
+    except (OSError, ValueError, yaml.YAMLError, AttributeError):
         pass
     return 8000
 
 
-def verify_startup(project_dir: Path, health_endpoint: str | None, console) -> tuple[bool, str]:
-    """启动开发环境，探测后端健康端点与特性路由，最后恢复停止。
+def _check_backend(base: str, endpoint: str | None) -> tuple[bool, str]:
+    health = _poll_status(f"{base}/api/health", timeout_s=60)
+    if health is None:
+        return False, "后端 /api/health 60s 无响应（查 datas/logs/backend.log）"
+    if not (200 <= health < 300 or health == 401):
+        return False, f"后端启动检查失败（HTTP {health}），请查看 datas/logs/backend.log"
 
-    健康检查只接受成功响应或登录拦截。通知测试接口只支持 POST，探测时不发消息。
-    """
-    port = _backend_port(project_dir)
-    base = f"http://127.0.0.1:{port}"
-    console.print("[green]→[/green] 启动开发环境做验证（完成后自动停止）...")
-    start = subprocess.run(
-        [sys.executable, "dev.py", "start"],
-        cwd=project_dir,
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
+    # 旧项目的页面兜底路由会返回 200；登录拦截也会给不存在的路径返回 401。
+    # 只按实际注册的路径和方法判断。通知测试是 POST，验证时不能真的发消息。
     try:
-        if start.returncode != 0:
-            tail = (start.stdout or "").strip().splitlines()[-3:]
-            return False, "dev.py start 失败: " + " / ".join(tail)
-        health = _poll_status(f"{base}/api/health", timeout_s=60)
-        if health is None:
-            return False, "后端 /api/health 60s 无响应（查 datas/logs/backend.log）"
-        if not (200 <= health < 300 or health == 401):
-            return False, f"后端启动检查失败（HTTP {health}），请查看 datas/logs/backend.log"
-        if health_endpoint:
-            status = _poll_status(f"{base}{health_endpoint}", timeout_s=20)
-            if status is None:
-                return False, f"{health_endpoint} 无响应"
-            if status == 404:
-                return False, f"{health_endpoint} 返回 404，特性路由未注册"
-            if status == 401 and health == 401:
-                return True, "服务已启动，需要登录后才能使用该功能（HTTP 401）"
-            if not (200 <= status < 300 or (status == 405 and health_endpoint == '/api/notify/test')):
-                return False, f"{health_endpoint} 检查失败（HTTP {status}），请查看 datas/logs/backend.log"
-            return True, f"后端正常，{health_endpoint} 已注册（HTTP {status}）"
+        with urllib.request.urlopen(f"{base}/openapi.json", timeout=10) as response:
+            schema = json.load(response)
+    except (OSError, ValueError) as exc:
+        return False, f"读不到后端接口清单 /openapi.json，无法确认功能是否已加载：{exc}"
+    paths = schema.get("paths") if isinstance(schema, dict) else None
+    if not isinstance(paths, dict) or "get" not in paths.get("/api/health", {}):
+        return False, "后端接口清单中找不到 GET /api/health，请检查启动的是否是当前项目。"
+    if not endpoint:
         return True, "后端正常"
-    finally:
-        subprocess.run(
-            [sys.executable, "dev.py", "stop"],
-            cwd=project_dir,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+    method = "post" if endpoint == "/api/notify/test" else "get"
+    if method not in paths.get(endpoint, {}):
+        return False, f"接口清单中找不到 {method.upper()} {endpoint}，请检查功能是否已加载。"
+    if method == "post":
+        return True, f"POST {endpoint} 已注册，未发送测试通知。"
+    status = _poll_status(f"{base}{endpoint}", timeout_s=20)
+    if status is None:
+        return False, f"{endpoint} 无响应"
+    if status == 401 and health == 401:
+        return True, f"{endpoint} 已注册，需要登录后才能使用（HTTP 401）"
+    if not 200 <= status < 300:
+        return False, f"{endpoint} 检查失败（HTTP {status}），请查看 datas/logs/backend.log"
+    return True, f"后端正常，{endpoint} 已注册（HTTP {status}）"
+
+
+def verify_startup(project_dir: Path, health_endpoint: str | None, console) -> tuple[bool, str]:
+    """单独记录这次验证启动的进程，不能清理用户正在运行的服务。"""
+    base = f"http://127.0.0.1:{_backend_port(project_dir)}"
+    _say(console, "[green]→[/green] 正在验证开发环境，完成后会关闭本次启动的服务。")
+    with tempfile.TemporaryDirectory(prefix="xb-verify-") as pid_dir:
+        env = {**os.environ, "XB_VERIFY_PID_DIR": pid_dir, "BROWSER": "none"}
+
+        def dev(action, timeout):
+            return subprocess.run(
+                [sys.executable, "dev.py", action], cwd=project_dir, env=env,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+            )
+
+        started = False
+        try:
+            start = dev("start", 300)
+            if start.returncode != 0:
+                lines = (start.stderr or start.stdout or "").strip().splitlines()[-3:]
+                return False, "dev.py start 失败：" + " / ".join(lines)
+            started = True
+            return _check_backend(base, health_endpoint)
+        except subprocess.TimeoutExpired:
+            return False, "启动验证等了 5 分钟还没完成，请检查依赖安装进度和启动日志。"
+        finally:
+            # 兼容旧 dev.py：启动失败时不能无条件调用 stop。新脚本还能回收启动到一半的进程。
+            if started or any(Path(pid_dir).glob("*.pid")):
+                dev("stop", 60)
 
 
 def _say(console, message: str) -> None:
@@ -759,7 +775,7 @@ def run_add(
         _require_ai_if_needed(predicted_conflicts, predicted_missing)
 
         _apply_actions(project_dir, actions, work, result)
-        _write_template_cache(project_dir, work / "theirs")  # 下次 sync 的精确基准
+        _record_feature_delta(project_dir, work, result)
 
     result.missing_infra = _check_required_symbols(project_dir, spec)
 
@@ -866,9 +882,9 @@ def _increment_integrated(ours_text: str, base_text: str, theirs_text: str) -> b
     return True
 
 
-def _cache_base(project_dir: Path):
+def _cache_base(project_dir: Path, directory: str = SYNC_CACHE_DIR):
     """上次同步的模板缓存作为基准；没有缓存返回 None（调用方退回首个 commit）。"""
-    cache_dir = project_dir / SYNC_CACHE_DIR
+    cache_dir = project_dir / directory
     if not cache_dir.is_dir():
         return None
     files = _tree_files(cache_dir)
@@ -880,6 +896,59 @@ def _cache_base(project_dir: Path):
         return path.read_bytes() if path else None
 
     return set(files), read
+
+
+def _sync_base(project_dir: Path):
+    cached = _cache_base(project_dir)
+    if cached is not None:
+        return *cached, True
+    files, read_initial = _first_commit(project_dir)
+    added = _cache_base(project_dir, ADD_CACHE_DIR)
+    if not added:
+        return files, read_initial, False
+    added_files, read_added = added
+
+    def read(relpath: str):
+        return read_added(relpath) if relpath in added_files else read_initial(relpath)
+
+    return files | added_files, read, False
+
+
+def _record_feature_delta(project_dir: Path, work: Path, result: AddResult) -> None:
+    """只把干净落地的特性增量应用到原基准，不提前消耗待升级的模板变更。"""
+    try:
+        files, read, from_cache = _sync_base(project_dir)
+    except AddError:
+        # 空仓库尚无首个提交，下一次同步直接使用用户的初始提交。
+        return
+    cache = project_dir / (SYNC_CACHE_DIR if from_cache else ADD_CACHE_DIR)
+    for name in result.deleted:
+        (cache / name).unlink(missing_ok=True)
+    for name in (*result.added, *result.merged_clean):
+        if name in YAML_APPEND_FILES:
+            continue
+        before, after = work / 'base' / name, work / 'theirs' / name
+        updated = after.read_bytes()
+        if name in result.merged_clean:
+            # 例如 main.py 同时缺旧版升级和日志注册。只给旧基准加日志注册，
+            # 否则下一次 sync 会误认为旧版升级也已完成。
+            previous = read(name) if name in files else None
+            if previous is None:
+                continue
+            if previous != before.read_bytes():
+                old = work / 'previous' / name
+                old.parent.mkdir(parents=True, exist_ok=True)
+                old.write_bytes(previous)
+                try:
+                    merged, conflicts = merge3(ours=old, base=before, theirs=after)
+                except UnicodeDecodeError:
+                    continue
+                if conflicts:
+                    continue
+                updated = merged.encode('utf-8')
+        dest = cache / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(updated)
 
 
 def _write_template_cache(
@@ -899,6 +968,9 @@ def _write_template_cache(
         dest = cache_dir / relpath
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest)
+    added = project_dir / ADD_CACHE_DIR
+    if added.is_dir():
+        shutil.rmtree(added)
 
 
 def compute_sync_actions(
@@ -1034,15 +1106,7 @@ def run_sync(
     from .. import __version__
 
     _check_preflight(project_dir, force)
-    # 基准选择：优先上次同步的模板缓存（精确反映"上次同步到哪个模板"，含
-    # 历次 add 带入的特性文件）；没有缓存才退回首个 commit（旧版 xb 的渲染）
-    cached = _cache_base(project_dir)
-    if cached is not None:
-        base_files, read_base = cached
-        base_is_template = True  # 缓存是纯模板渲染快照，删除判定可信
-    else:
-        base_files, read_base = _first_commit(project_dir)
-        base_is_template = False  # 首个 commit 可能混入用户文件，不可作删除依据
+    base_files, read_base, base_is_template = _sync_base(project_dir)
 
     result = AddResult(feature="sync", dry_run=dry_run)
     result.synced_from = manifest.get("xb_version")

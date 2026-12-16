@@ -30,12 +30,13 @@ export const factoryTestApi = {
     body: JSON.stringify({ sn, revision, notify }),
   }),
   stop: session => control('/stop', session),
+  retryReport: session => control('/retry-report', session),
   pause: session => control('/pause', session),
   resume: (session, item) => control('/resume', session, item),
   startManual: (session, item) => control('/manual-start', session, item),
   failManual: (session, item) => control('/fail-manual', session, item),
   getTestDataList: () => request('/test-data'),
-  getDashboard: (refresh = false) => request(refresh ? '/dashboard?refresh=true' : '/dashboard'),
+  getDashboard: (refresh = false, mode = '') => request(`/dashboard?${new URLSearchParams({ refresh, mode })}`),
   getRecords: (params = {}) => {
     const qs = new URLSearchParams(
       Object.fromEntries(Object.entries(params).filter(([, v]) => v))

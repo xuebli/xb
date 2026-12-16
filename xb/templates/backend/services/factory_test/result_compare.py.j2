@@ -16,7 +16,10 @@ _NUMBER = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
 _UNIT = r"[a-zA-ZµμΩ%℃°/]*"
 _RULE = re.compile(rf"(?:(?P<op>[<>]=?)\s*(?P<limit>{_NUMBER})|(?P<low>{_NUMBER})\s*~\s*(?P<high>{_NUMBER}))\s*(?P<unit>{_UNIT})")
 # 中文标签可以紧接数字；不能跳过负号或截取通道标识中的数字。
-_READING = re.compile(rf"(?<![0-9A-Za-z_.+-])({_NUMBER})[ \t]*({_UNIT})")
+# 先取完整数字再检查分组，不能跳过逗号前面的千位，拿尾数去判通过。
+_READING = re.compile(rf"(?<![0-9A-Za-z_.+-])([+-]?(?:\d+(?:,\d+)*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)[ \t]*({_UNIT})")
+_GROUPED = re.compile(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?")
+_SN_LABEL = re.compile(r"(?<![\w./-])SN\s*[:：=]\s*", re.I)
 # 单位 → (物理量, 相对基本单位的十进制指数)。m 和 M 不可混用。
 _UNITS = {
     prefix + base: (base, power)
@@ -28,6 +31,29 @@ _UNITS.update({"%": ("%", 0), "℃": ("℃", 0), "°C": ("℃", 0), "°": ("°",
 
 def _unit(text: str):
     return _UNITS.get(text.replace("µ", "u").replace("μ", "u").replace("ohm", "Ω"))
+
+
+def _matches_sn(part: str, sn: str, response: str) -> bool:
+    # 优先核对当前 SN 字段。旧值、重复字段和更长的相似编号不能代替当前序列号。
+    if re.fullmatch(r'SN\s*[:：=]\s*\{sn\}', part, re.I) or (
+            part == '{sn}' and re.search(r'SN\s*[:：=]', response, re.I)):
+        labels = list(_SN_LABEL.finditer(response))
+        if len(labels) != 1:
+            return False
+        value = response[labels[0].end():]
+        return bool(re.match(re.escape(sn) + r'(?=$|[\s,，;；|])', value))
+    token = rf'(?<![\w./+-]){re.escape(sn)}(?![\w./+:-])'
+    pattern = token.join(map(re.escape, part.split('{sn}')))
+    return bool(re.search(r'(?<![\w./-])' + pattern, response))
+
+
+def _matches_text(part: str, response: str) -> bool:
+    # ASCII 标识按独立字段匹配，中文描述仍可按片段匹配。
+    if part == 'OK' and re.search(r'\b(?:NOK|NOT\s+OK)\b', response, re.ASCII | re.I):
+        return False
+    start = r'(?<![A-Za-z0-9_])' if re.match(r'[A-Za-z0-9_]', part) else ''
+    end = r'(?![A-Za-z0-9_])' if re.search(r'[A-Za-z0-9_]$', part) else ''
+    return bool(re.search(start + re.escape(part) + end, response))
 
 
 @dataclass(slots=True)
@@ -77,11 +103,9 @@ class ResultComparator:
         missing = []
         for part in parts:
             if "{sn}" in part:
-                # 扫码内容当作一个完整的值；不能把 X010 或 X01-B 当作 X01。
-                token = rf"(?<![\w./-]){re.escape(sn)}(?![\w./-])"
-                if not re.search(token.join(map(re.escape, part.split("{sn}"))), response):
+                if not _matches_sn(part, sn, response):
                     return CompareResult(False, f"回复里的序列号与填写的「{sn}」不一致，请核对后重测。")
-            elif part not in response:
+            elif not _matches_text(part, response):
                 missing.append(part)
         if not missing:
             return CompareResult(True, "回复符合测试清单里的文字要求。")
@@ -94,19 +118,21 @@ class ResultComparator:
         if unit and not target:
             return CompareResult(False, f"暂时不能换算「{unit}」，请核对通过标准里的单位。")
         readings = []
-        response = response.replace('−', '-').replace('－', '-')
+        response = response.replace('−', '-').replace('－', '-').replace('，', ',')
         for match in _READING.finditer(response):
             # 5V=5167mV 中等号前的是通道名。不要把它当作测量值。
             if response[match.end():].lstrip().startswith(('=', ':', '：')):
                 continue
             raw, suffix = match.groups()
             source = _unit(suffix)
+            if not target and ((source and source[0] == 's') or
+                               response[match.end():].startswith(('秒', '毫秒', '微秒', '分钟'))):
+                continue  # 测时间需明确写 s、ms 等单位，即使只有耗时也不能把它当作测量值。
             if target and (not source or target[0] != source[0]):
                 continue
-            readings.append((Decimal(raw), source))
-        if not target and len(readings) > 1:
-            # 旧清单常省略单位，设备在读数后附加耗时，例如 2.8 V (12 ms)。
-            readings = [(v, u) for v, u in readings if not u or u[0] != 's']
+            if ',' in raw and not _GROUPED.fullmatch(raw):
+                return CompareResult(False, f'读数「{raw}」的千分位格式不对，请核对设备回复。')
+            readings.append((Decimal(raw.replace(',', '')), source))
         if len(readings) != 1:
             return CompareResult(False, f"要求是 {standard}，回复里找不到唯一对应的读数，请检查数字和单位。")
         value, source = readings[0]

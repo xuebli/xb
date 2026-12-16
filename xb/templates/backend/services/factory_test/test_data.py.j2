@@ -10,7 +10,7 @@ from managers import path_manager
 from schemas.factory_test import TestDataDetail, TestDataFile, TestDataSession
 from services.session_id import session_datetime
 from .history_index import history_index
-from .result_presentation import format_log_text, present_report
+from .result_presentation import MODE_NAMES, format_log_text, present_report
 
 
 class TestDataService:
@@ -22,15 +22,19 @@ class TestDataService:
             return []
 
         sessions: list[TestDataSession] = []
+        with history_index.read() as db:
+            metadata = {row['session_id']: row for row in db.execute('SELECT session_id,sn,mode FROM runs')}
         for session_dir in reports_dir.iterdir():
-            if not session_dir.is_dir():
+            if session_dir.name.startswith('.saving-') or session_dir.is_symlink() or not session_dir.is_dir():
                 continue
             files = self._list_session_files(session_dir)
             if not files:
                 continue
+            record = metadata.get(session_dir.name)
             sessions.append(TestDataSession(
                 session_id=session_dir.name,
-                sn=self._parse_sn(session_dir.name),
+                sn=record['sn'] if record else self._parse_sn(session_dir.name),
+                mode=record['mode'] if record else 'legacy',
                 created_at=self._parse_created_at(session_dir.name),
                 updated_at=session_dir.stat().st_mtime,
                 report_file=next((f.name for f in files if f.kind == "report"), ""),
@@ -48,9 +52,12 @@ class TestDataService:
 
         report_file = next((f for f in files if f.kind == "report"), None)
         log_file = next((f for f in files if f.kind == "log"), None)
+        with history_index.read() as db:
+            record = db.execute('SELECT sn,mode FROM runs WHERE session_id=?', (session_dir.name,)).fetchone()
         return TestDataDetail(
             session_id=session_dir.name,
-            sn=self._parse_sn(session_dir.name),
+            sn=record['sn'] if record else self._parse_sn(session_dir.name),
+            mode=record['mode'] if record else 'legacy',
             created_at=self._parse_created_at(session_dir.name),
             updated_at=session_dir.stat().st_mtime,
             report_file=report_file.name if report_file else "",
@@ -62,13 +69,13 @@ class TestDataService:
 
     def list_records(self, start: str = "", end: str = "", sn: str = "",
                      status: str = "", order: str = "desc",
-                     page: int = 1, page_size: int = 20) -> dict:
+                     page: int = 1, page_size: int = 20, mode: str = '') -> dict:
         """看板测试记录：日期范围 / SN 模糊 / 结果筛选，按测试时间排序 + 分页。
 
         状态/耗时等来自归档时写出的 result.json（老会话没有则留空，
         按结果筛选时不参与）。
         """
-        where, args = self._filters(start, end, sn, status)
+        where, args = self._filters(start, end, sn, status, mode)
         with history_index.read() as db:
             total = db.execute('SELECT count(*) FROM runs' + where, args).fetchone()[0]
             page_size = max(1, min(int(page_size), 10000))
@@ -80,10 +87,10 @@ class TestDataService:
         return {'records': records, 'total': total, 'page': page, 'pages': pages}
 
     @staticmethod
-    def _filters(start, end, sn, status):
+    def _filters(start, end, sn, status, mode):
         clauses, args = [], []
         for value, expr in ((start, 'substr(stamp,1,10)>=?'), (end, 'substr(stamp,1,10)<=?'),
-                            (sn, 'instr(lower(sn),lower(?))>0'), (status, 'status=?')):
+                            (sn, 'instr(lower(sn),lower(?))>0'), (status, 'status=?'), (mode, 'mode=?')):
             if value:
                 clauses.append(expr)
                 args.append(value)
@@ -93,28 +100,29 @@ class TestDataService:
     def _records_sql(where, order):
         direction = 'ASC' if order == 'asc' else 'DESC'
         return ('SELECT session_id,sn,substr(stamp,1,10) AS date,substr(stamp,12,8) AS time,'
-                'status,passed,total,duration,has_report,has_log FROM runs' + where +
+                'mode,status,passed,total,duration,has_report,has_log FROM runs' + where +
                 f' ORDER BY stamp {direction},session_id {direction}')
 
     def export_records_csv(self, start: str = "", end: str = "", sn: str = "",
-                           status: str = "", order: str = "desc") -> str:
+                           status: str = "", order: str = "desc", mode: str = '') -> str:
         """兼容直接调用服务的脚本，HTTP 下载走分块接口。"""
-        return ''.join(self.iter_records_csv(start, end, sn, status, order))
+        return ''.join(self.iter_records_csv(start, end, sn, status, order, mode))
 
-    def iter_records_csv(self, start='', end='', sn='', status='', order='desc'):
+    def iter_records_csv(self, start='', end='', sn='', status='', order='desc', mode=''):
         """按同一份查询快照逐行导出，包含表头和 UTF-8 BOM。"""
-        where, args = self._filters(start, end, sn, status)
+        where, args = self._filters(start, end, sn, status, mode)
         status_text = {"passed": "通过", "failed": "失败", "stopped": "中断"}
         out = io.StringIO(newline='')
         out.write('\ufeff')
         writer = csv.writer(out)
-        writer.writerow(('SN','测试日期','测试时间','结果','通过','总数','耗时(秒)','会话ID'))
+        writer.writerow(('SN','测试日期','测试时间','测试方式','结果','通过','总数','耗时(秒)','会话ID'))
         def text_cell(value):
             # 扫码内容按文字导出，避免 Excel 把序列号当成公式。
             return "'" + value if value.lstrip().startswith(('=', '+', '-', '@')) else value
         with history_index.read() as db:
             for r in db.execute(self._records_sql(where, order), args):
-                writer.writerow((text_cell(r['sn']), r['date'], r['time'], status_text.get(r['status'], r['status'] or '-'),
+                writer.writerow((text_cell(r['sn']), r['date'], r['time'], MODE_NAMES[r['mode']],
+                                 status_text.get(r['status'], r['status'] or '-'),
                                  r['passed'], r['total'], r['duration'], text_cell(r['session_id'])))
                 if out.tell() >= 64 * 1024:
                     yield out.getvalue()
@@ -137,7 +145,7 @@ class TestDataService:
         return deleted
 
     def _get_session_dir(self, session_id: str) -> Path:
-        if not session_id or "/" in session_id or "\\" in session_id or session_id in {".", ".."}:
+        if not session_id or session_id.startswith('.saving-') or "/" in session_id or "\\" in session_id or session_id in {".", ".."}:
             raise HTTPException(status_code=400, detail="测试数据目录名非法")
         reports_dir = path_manager.get_report_path("").resolve()
         candidate = reports_dir / session_id

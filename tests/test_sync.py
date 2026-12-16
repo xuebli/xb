@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_add import _git, _make_project
+from tests.test_add import _add, _git, _make_project
 from xb.utils.feature_adder import (
     AddError,
     AddResult,
@@ -79,6 +79,50 @@ def test_sync_noop_when_template_unchanged(tmp_path):
     assert not result.deleted and not result.yaml_appended
     # 清单版本被记录为当前 xb
     assert load_manifest(project)["xb_version"] is not None
+
+
+@pytest.mark.parametrize('previous_sync', [False, True])
+def test_add_keeps_pending_template_upgrade(tmp_path, previous_sync):
+    """老项目先加日志再升级：新增文件、普通修改、同文件内的旧代码都要升级。"""
+    project = _make_project(tmp_path, commit=False, enable_csv_test=True)
+    manifest = load_manifest(project)
+    manifest['features'] = ['csv-test']
+    save_manifest(project, manifest)
+    factory = project / 'backend/services/factory_test'
+    index = factory / 'history_index.py'
+    comparator = factory / 'result_compare.py'
+    current = comparator.read_bytes()
+    index.unlink()
+    comparator.write_text('# old comparator\n')
+    main = project / 'backend/main.py'
+    health = '@app.get("/api/health")\nasync def health():\n    return {"status": "healthy"}\n'
+    main.write_text(main.read_text(encoding='utf-8').replace(health, ''), encoding='utf-8')
+    if previous_sync:
+        # 模拟旧工具已同步到这个版本，但未升级至本次版本。
+        for name in ('backend', 'frontend'):
+            shutil.copytree(project / name, project / '.xb/cache' / name)
+    _git(project, 'init', '-q')
+    _git(project, 'add', '.')
+    _git(project, 'commit', '-q', '-m', 'old template')
+    main.write_text(main.read_text(encoding='utf-8') + '\n# my custom handler\n', encoding='utf-8')
+    _git(project, 'add', '.')
+    _git(project, 'commit', '-q', '-m', 'custom logic')
+    assert not _add(project, 'logs').conflicts
+    assert not index.exists() and comparator.read_bytes() != current
+    _git(project, 'add', '.')
+    _git(project, 'commit', '-q', '-m', 'add logs')
+    preview = _sync(project, dry_run=True)
+    assert 'backend/services/factory_test/history_index.py' in preview.added
+    assert 'backend/services/factory_test/result_compare.py' in preview.merged_clean
+    result = _sync(project)
+    assert not result.conflicts
+    assert index.exists() and comparator.read_bytes() == current
+    merged = main.read_text(encoding='utf-8')
+    assert '# my custom handler' in merged and health in merged
+    assert merged.count('from api.logs import') == 1
+    assert (project / 'backend/api/logs.py').is_file()
+    repeat = _sync(project, dry_run=True, force=True)
+    assert not (repeat.added or repeat.merged_clean or repeat.conflicts or repeat.deleted)
 
 
 def test_sync_preserves_user_code_when_template_unchanged(tmp_path):

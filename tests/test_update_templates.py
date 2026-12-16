@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import runpy
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -400,6 +401,66 @@ def test_init_without_update_skips_update_files(render_project):
     assert (
         target / "frontend" / "src" / "components" / "version" / "CommitHistoryPanel.vue"
     ).exists()
+
+
+@pytest.mark.parametrize('failure', ['package', 'metadata', 'wrong-platform', None])
+def test_upload_only_publish_current_package(render_project, monkeypatch, capsys, failure):
+    """在有旧版本文件的构建机上，失败必须中断，成功也只能发布本次构建的平台。"""
+    root = render_project('publish', enable_update=True)
+    pkg = root / 'electron/dist/demo.deb'
+    pkg.parent.mkdir(exist_ok=True)
+    pkg.write_bytes(b'demo')
+    for platform in ('windows', 'ubuntu'):
+        (root / f'datas/update_{platform}.json').write_text('{"version":"old"}')
+    monkeypatch.syspath_prepend(str(root))
+    monkeypatch.setattr(sys, 'argv', ['build.py', '--upload-only'])
+    monkeypatch.setattr(sys, 'stdin', Mock(isatty=lambda: True))
+    monkeypatch.setattr('builtins.input', lambda prompt: 'y' if '是否上传' in prompt else '')
+    monkeypatch.setattr('atexit.register', Mock())
+    monkeypatch.setattr(subprocess, 'check_output', Mock(return_value='release'))
+    calls = []
+
+    def fake_upload(cmd, **kwargs):
+        args = cmd[2:-1]
+        calls.append(args)
+        if args[0] == 'upload':
+            if failure == 'package':
+                return subprocess.CompletedProcess(cmd, 1, stdout='{"results":[]}')
+            entry = dict(name=pkg.name, token='file', hash='sha256:demo', url='demo', size=4)
+        else:
+            if failure == 'metadata':
+                return subprocess.CompletedProcess(cmd, 1, stdout='{"results":[]}')
+            name = 'update_windows.json' if failure == 'wrong-platform' else 'update_ubuntu.json'
+            entry = dict(name=name, token='info')
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({'results': [entry]}))
+
+    monkeypatch.setattr(subprocess, 'run', fake_upload)
+    with pytest.raises(SystemExit) as exited:
+        runpy.run_path(str(root / 'build.py'))
+    assert (exited.value.code == 0) == (failure is None)
+    assert ('上传完成！' in capsys.readouterr().out) == (failure is None)
+    assert calls[0] == ['upload', str(pkg)]
+    if failure == 'package':
+        assert len(calls) == 1
+        assert json.loads((root / 'datas/update_ubuntu.json').read_text())['version'] == 'old'
+    else:
+        assert calls[1:] == [['upload-info', 'ubuntu']]
+
+
+def test_upload_script_filters_stale_platform(render_project, monkeypatch):
+    root = render_project('publish', enable_update=True)
+    monkeypatch.setattr(sys, 'path', sys.path.copy())
+    monkeypatch.setitem(sys.modules, 'feishu_http', types.SimpleNamespace(urlopen=Mock()))
+    uploader = _load_module(monkeypatch, 'publish_script', root / 'scripts/feishu_upload.py')
+    for platform in ('windows', 'ubuntu'):
+        (root / f'datas/update_{platform}.json').write_text('{}')
+    uploader.get_feishu_config = Mock(return_value=('id', 'example'))
+    uploader.get_tenant_access_token = uploader.get_folder_token = Mock(return_value='mock')
+    uploader.upload_file = Mock(return_value='test')
+    uploader.rotate_token_record = Mock()
+    monkeypatch.setattr(sys, 'argv', ['feishu_upload.py', 'upload-info', 'windows', '--json'])
+    uploader.main()
+    uploader.upload_file.assert_called_once_with('mock', root / 'datas/update_windows.json', 'mock')
 
 
 def test_init_with_update_renders_update_files(render_project):
