@@ -12,6 +12,7 @@ from ..utils.feature_adder import AddError, auto_commit, run_sync
 from ..utils.manifest import load_or_infer
 from ..utils.project import find_project_root
 from .add import _files_group, _maybe_invoke_ai
+from .models import ai_options
 
 console = Console()
 
@@ -100,7 +101,7 @@ def _print_result(result, will_commit: bool = False) -> None:
 @click.option(
     "--skip-install", is_flag=True, default=False, help="跳过依赖自动安装（uv sync / npm install）"
 )
-@click.option("--no-ai", is_flag=True, default=False, help="检测到本机 AI CLI 也不自动唤起")
+@ai_options
 @click.option(
     "--verify",
     is_flag=True,
@@ -113,7 +114,8 @@ def _print_result(result, will_commit: bool = False) -> None:
     help="完成后自动 git 提交（默认开启；有冲突时等 AI 裁决完、校验标记清零才提交）",
 )
 def sync(
-    dry_run: bool, force: bool, skip_install: bool, no_ai: bool, verify: bool, commit: bool
+    dry_run: bool, force: bool, skip_install: bool, no_ai: bool, verify: bool, commit: bool,
+    ai: str | None = None, model: str | None = None,
 ):
     """
     把老项目的模板/基建升级到当前 xb 版本（特性开关不变）
@@ -125,6 +127,8 @@ def sync(
     示例:
         xb sync              升级模板基建
         xb sync --dry-run    预览将升级的文件
+        xb sync --ai opencode   遇到冲突时搜索并选择模型
+        xb sync --ai claude --model sonnet   指定助手和模型
     """
     project_root = find_project_root("backend", "frontend")
     if not project_root:
@@ -159,7 +163,8 @@ def sync(
     if not result.dry_run and inferred:
         console.print("[green]→[/green] 已补写 .xb.json 项目清单")
 
-    _maybe_invoke_ai(project_root, result, no_ai)
+    if not _maybe_invoke_ai(project_root, result, no_ai, ai, model):
+        return
 
     if commit and not result.dry_run:
         version_span = (

@@ -3,19 +3,22 @@ xb add 命令实现
 向已有项目增量添加特性（日志中心/内置终端等）
 """
 
+import sys
 from pathlib import Path
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Confirm
 from rich.table import Table
 
-from ..utils.ai_cli import detect_ai_clis, invoke_ai_cli
+from ..utils.ai_cli import AI_CLIS, invoke_ai_cli
 from ..utils.click_helpers import HELP_CONTEXT, ChineseHelpCommand
 from ..utils.feature_adder import FEATURE_REGISTRY, AddError, auto_commit, run_add
 from ..utils.manifest import load_or_infer, render_flags
 from ..utils.project import find_project_root
+from .models import ai_options, choose_assistant, pick_model, remember
 
 console = Console()
 
@@ -113,41 +116,30 @@ def _print_result(result, spec, will_commit: bool = False) -> None:
     console.print(Panel.fit("\n".join(lines), title=title, border_style="cyan", padding=(0, 1)))
 
 
-def _maybe_invoke_ai(project_root: Path, result, no_ai: bool) -> None:
-    """有裁决任务且本机装了 AI CLI 时，询问并直接唤起它完成合并。
+def _maybe_invoke_ai(
+    project_root: Path, result, no_ai: bool, ai: str | None = None, model: str | None = None
+) -> bool:
+    """只有交互式裁决才选模型。用户取消或助手失败时保留任务，不继续自动提交。"""
+    if result.dry_run or not result.brief_path:
+        return True
+    if no_ai or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
 
-    xb 不直接调大模型 API（不管 key、代码不出本机），只是把任务文件
-    交给用户自己信任/已付费的 AI 助手；非交互前台运行，过程全程可见。
-    """
-    import sys
-
-    if no_ai or result.dry_run or not result.brief_path:
-        return
-    if not sys.stdin.isatty():
-        return  # 脚本/CI 管道：任务文件已生成，不自动唤起
-    available = detect_ai_clis()
-    if not available:
-        return
-
-    if len(available) == 1:
-        command_name, display = available[0]
-    else:
-        console.print("[cyan]检测到多个 AI CLI:[/cyan]")
-        for idx, (_, display) in enumerate(available, 1):
-            console.print(f"  {idx}. {display}")
-        choice = click.prompt("选择要唤起的助手", type=int, default=1)
-        if not 1 <= choice <= len(available):
-            console.print("[yellow]无效选择，跳过唤起。[/yellow]")
-            return
-        command_name, display = available[choice - 1]
-
+    command_name = choose_assistant(ai)
+    display = AI_CLIS[command_name][0]
+    if model is None:
+        selected = pick_model(command_name, project_root)
+        if selected is None:
+            console.print(f"已取消，合并任务保留在 {result.brief_path.name}。")
+            return False
+        model = selected or None
+    label = escape(model or "使用助手默认模型")
     if not Confirm.ask(
-        f"[cyan]检测到 {display}[/cyan]，现在唤起它完成冲突裁决？\n"
-        "[dim]非交互模式下权限询问会被自动拒绝，本次会话将自动批准文件/命令权限，"
-        "范围限定在当前项目目录[/dim]",
+        f"[cyan]{display} · {label}[/cyan]\n"
+        "助手会自动执行命令和修改文件，不再逐项确认。现在开始处理合并冲突吗？",
         default=True,
     ):
-        return
+        return False
 
     prompt = (
         f"请阅读当前项目根目录下的 {result.brief_path.name}，"
@@ -155,10 +147,16 @@ def _maybe_invoke_ai(project_root: Path, result, no_ai: bool) -> None:
         "完成后删除该任务文件，并按其第 5 条同步依赖、"
         "验证 ./dev.py start 能正常启动。"
     )
-    console.print(f"[green]→[/green] 唤起 {display} ...\n")
-    returncode = invoke_ai_cli(command_name, prompt, project_root)
+    console.print(f"[green]→[/green] 正在启动 {display} · {label}\n")
+    try:
+        returncode = invoke_ai_cli(command_name, prompt, project_root, model=model)
+    except OSError as exc:
+        raise click.ClickException(f"没能启动 {display}：{exc}") from exc
     if returncode != 0:
-        console.print(f"[yellow]⚠[/yellow]  {display} 退出码 {returncode}，请检查裁决结果")
+        raise click.ClickException(f"{display} 退出码 {returncode}，未自动提交，请检查合并结果。")
+    if not remember(command_name, model):
+        console.print("[yellow]没能记住上次选择的模型，不影响本次合并。[/yellow]")
+    return True
 
 
 @click.command(cls=ChineseHelpCommand, context_settings=HELP_CONTEXT)
@@ -168,7 +166,7 @@ def _maybe_invoke_ai(project_root: Path, result, no_ai: bool) -> None:
 @click.option(
     "--skip-install", is_flag=True, default=False, help="跳过依赖自动安装（uv sync / npm install）"
 )
-@click.option("--no-ai", is_flag=True, default=False, help="检测到本机 AI CLI 也不自动唤起")
+@ai_options
 @click.option(
     "--verify",
     is_flag=True,
@@ -188,6 +186,8 @@ def add(
     no_ai: bool,
     verify: bool,
     commit: bool,
+    ai: str | None = None,
+    model: str | None = None,
 ):
     """
     向已有项目增量添加特性（老项目免重建）
@@ -201,6 +201,7 @@ def add(
         xb add logs        添加日志中心
         xb add terminal    添加内置 Web 终端
         xb add logs --dry-run   预览变更
+        xb add logs --ai opencode   遇到冲突时搜索并选择模型
     """
     project_root = find_project_root("backend", "frontend")
     if not project_root:
@@ -249,7 +250,8 @@ def add(
     if not result.dry_run and inferred:
         console.print("[green]→[/green] 已补写 .xb.json 项目清单")
 
-    _maybe_invoke_ai(project_root, result, no_ai)
+    if not _maybe_invoke_ai(project_root, result, no_ai, ai, model):
+        return
 
     if commit and not result.dry_run:
         auto_commit(

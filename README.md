@@ -155,8 +155,9 @@ Electron 二进制镜像通过 `ELECTRON_MIRROR` 环境变量注入。
 | 命令 | 说明 |
 |------|------|
 | `xb init <name> [--name 显示名] [--ui 风格] [--port 9000] [--terminal] [--update] [--logs] [--csv-test] [--feishu-auth] [--feishu-notify] [--feishu-bitable] [--icon PATH] [--skip-install]` | 初始化项目 |
-| `xb add <特性> [--dry-run] [--force] [--skip-install] [--no-ai] [--verify] [--no-commit]` | 向已有项目增量添加特性（`logs`/`terminal`/`update`/`csv-test`/`feishu-auth`/`feishu-notify`/`feishu-bitable`） |
-| `xb sync [--dry-run] [--force] [--skip-install] [--no-ai] [--verify] [--no-commit]` | 把老项目的模板/基建升级到当前 xb 版本（特性开关不变） |
+| `xb add <特性> [--dry-run] [--force] [--skip-install] [--ai 助手] [--model 模型] [--no-ai] [--verify] [--no-commit]` | 向已有项目增量添加特性（`logs`/`terminal`/`update`/`csv-test`/`feishu-auth`/`feishu-notify`/`feishu-bitable`） |
+| `xb sync [--dry-run] [--force] [--skip-install] [--ai 助手] [--model 模型] [--no-ai] [--verify] [--no-commit]` | 把老项目的模板/基建升级到当前 xb 版本（特性开关不变） |
+| `xb models [关键词] [--ai 助手]` | 按名称搜索并预选合并时使用的模型 |
 | `xb dev [start\|stop\|status]` | 启动/停止/查看开发环境 |
 | `xb build [all\|frontend\|backend\|electron]` | 构建项目 |
 | `xb build -f / -b / -e / -a` | 构建快捷 flag |
@@ -189,10 +190,7 @@ commit 入库。`xb add` 据此重新渲染"加特性前/后"两份纯净模板�
   改过的跳过并提示
 - 语义冲突保留 **diff3 三段标记**（当前代码/原模板/新模板），并生成
   `xb-add-<特性>-conflicts.md` **AI 裁决任务文件**。检测到本机装有
-  AI CLI（opencode / Claude Code / Codex）时会**询问并直接唤起它**
-  读取任务文件完成合并（非交互前台运行，过程全程可见；`--no-ai` 关闭）；
-  没装则用任意 AI 编码助手打开项目读该文件即可。xb 自身不调任何大模型
-  API——不管 key、代码不出本机，裁决由你已装、已信任的 AI 助手完成
+  AI CLI（OpenCode / Claude Code / Codex）时可以选择助手和模型，确认后由助手读取任务文件完成合并。
 
 - 老项目没有 `.xb.json` 时会按特征文件自动推断补写
 - 老项目（旧版 xb 生成）基建可能缺新特性依赖的 helper，`xb add` 会检查
@@ -206,6 +204,25 @@ commit 入库。`xb add` 据此重新渲染"加特性前/后"两份纯净模板�
   任一不满足则放弃提交交你处理
 - `uv.lock`/`package-lock.json` 等可再生文件不参与合并（装依赖时自动更新）
 - 幂等：重复添加已启用特性直接提示退出
+
+## 选择 AI 助手和模型
+
+`xb sync` 和 `xb add` 遇到需要 AI 处理的合并任务时，会在终端打开模型选择器。也可以随时运行 `xb models` 试搜和预选，不需要先制造一次冲突。
+
+```bash
+xb models                          # 选择助手，再输入名称查找模型
+xb models --ai opencode gpt54      # 直接筛选，例如匹配 openai/gpt-5.4
+xb models --ai opencode "openai mini"  # 同时匹配服务商和模型关键词
+xb sync --ai opencode              # 遇到冲突时直接进入 OpenCode 模型列表
+xb sync --ai opencode -m openai/gpt-5.4  # 指定完整 ID，跳过模型选择
+xb add logs --ai claude --model sonnet
+xb sync --ai codex --model gpt-5.4
+```
+
+- **直接输入**即可实时筛选，不区分大小写。按 **↑ / ↓** 选择，**回车**确认，**Ctrl+U** 清空搜索，**Esc** 取消。未列出的模型可手动输入完整 ID。选择「使用助手默认模型」则不传 `--model`。
+- OpenCode 使用 `opencode models`；Codex 使用 `codex debug models` 或本地缓存；Claude Code 从本机配置和帮助信息读取模型与别名。列表只供选择，实际可用性取决于助手的配置和账号。
+- `xb models` 确认预选或助手成功运行后，xb 会在用户配置目录（Linux 通常为 `~/.config/xb/ai-models.json`）记录助手名和每个助手上次使用的模型 ID。下次选择时优先显示。`xb models` 的输出重定向到文件或管道时只列出匹配的 ID，不改偏好。
+- 无冲突、`--dry-run`、`--no-ai` 和非交互环境不启动 AI。`--no-ai` 不能与 `--ai`、`--model` 同用。实际调用前仍会询问；助手会自动执行命令并修改文件，模型请求由所选助手处理。取消时保留合并任务文件，供后续处理。
 
 ## 老项目模板升级（`xb sync`）
 
