@@ -1,7 +1,10 @@
 <script setup>
-import { ref[% if enable_feishu_auth %], onMounted[% endif %] } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { RouterLink, RouterView } from 'vue-router'
 import { pages } from './router'
+import UiIcon from './components/UiIcon.vue'
+import AppMark from './components/AppMark.vue'
+import { useAppStore } from './stores/app'
 [% if enable_feishu_auth %]
 import { useAuth } from './composables/useAuth'
 [% endif %]
@@ -9,7 +12,16 @@ import RefreshButton from './components/RefreshButton.vue'
 import ThemeToggle from './components/ThemeToggle.vue'
 import GitVersionBadge from './components/GitVersionBadge.vue'
 
-const showIconFallback = ref(false)
+const app = useAppStore()
+const canExpand = document.fullscreenEnabled
+const expanded = ref(false)
+const syncFullscreen = () => { expanded.value = Boolean(document.fullscreenElement) }
+onMounted(() => document.addEventListener('fullscreenchange', syncFullscreen))
+onBeforeUnmount(() => document.removeEventListener('fullscreenchange', syncFullscreen))
+async function toggleFullscreen() {
+  if (document.fullscreenElement) await document.exitFullscreen()
+  else await document.documentElement.requestFullscreen()
+}
 const displayName = [[ display_name | js_string ]]
 [% if enable_feishu_notify or enable_feishu_bitable %]
 // 飞书通知自测：点 🔔 弹出可编辑的测试消息（默认文案可改），验证 webhook/应用凭证配置
@@ -114,7 +126,7 @@ const handleRefresh = () => {
   </div>
   <div v-else-if="authRequired && !authUser" class="login-wall">
     <div class="login-card">
-      <div class="brand-mark"><img src="/app-icon.png" alt="" onerror="this.style.display='none'" /></div>
+      <AppMark />
       <h2>{{ kicked ? '⚠ 账号已在别处登录' : displayName }}</h2>
       <p>{{ kicked ? '本机会话已被新设备挤下线，如非本人操作请及时反馈；可重新登录（对方将被挤下线）' : '多人协作模式：请使用飞书扫码登录后继续' }}</p>
       <button class="login-btn big" @click="login">{{ kicked ? '重新登录' : '飞书登录' }}</button>
@@ -125,46 +137,35 @@ const handleRefresh = () => {
 [% else %]
   <div class="app-shell">
 [% endif %]
-    <div class="ambient-bg" aria-hidden="true">
-      <span class="node node-a"></span>
-      <span class="node node-b"></span>
-      <span class="node node-c"></span>
-      <span class="node node-d"></span>
-      <span class="node node-e"></span>
-      <span class="node node-f"></span>
-      <span class="link link-a"></span>
-      <span class="link link-b"></span>
-      <span class="link link-c"></span>
-      <span class="link link-d"></span>
-      <span class="link link-e"></span>
-    </div>
-
     <header class="topbar">
-      <div class="brand-block">
-        <div class="brand-mark" :class="{ 'has-icon': !showIconFallback }">
-          <img v-if="!showIconFallback" src="/app-icon.png" :alt="displayName" @error="showIconFallback = true" />
-          <span v-else>{{ Array.from(displayName)[0] }}</span>
-        </div>
-        <div>
-          <h1>{{ displayName }} <GitVersionBadge />[% if enable_feishu_notify or enable_feishu_bitable %] <span class="notify-msg">{{ notifyMsg }}</span>[% endif %]</h1>
-          <p>AI Native · FastAPI · Electron</p>
-        </div>
+      <RouterLink class="brand-link" :to="{ name: pages[0].name }" :aria-label="`${displayName} 首页`">
+        <AppMark />
+      </RouterLink>
+      <div class="brand-name">
+        <h1 :title="displayName">{{ displayName }}</h1>
+        <GitVersionBadge />
       </div>
-
       <div class="toolbar">
 [% if enable_feishu_notify or enable_feishu_bitable %]
-        <button class="notify-test-btn" title="飞书通道自测" @click="notifyOpen = !notifyOpen">🔔</button>
+        <button class="icon-button" aria-label="飞书通道自测" title="飞书通道自测" @click="notifyOpen = !notifyOpen"><UiIcon name="bell" /></button>
 [% endif %]
-        <ThemeToggle />
         <RefreshButton @refresh="handleRefresh" />
+        <ThemeToggle />
+        <button v-if="canExpand" class="icon-button fullscreen" :title="expanded ? '退出全屏' : '全屏'" @click="toggleFullscreen">
+          <UiIcon :name="expanded ? 'collapse' : 'expand'" />
+        </button>
+      </div>
 [% if enable_feishu_auth %]
+      <div class="profile-area">
         <!-- 飞书登录状态（未登录显示登录按钮，已登录显示头像/姓名，点击弹出个人信息卡片） -->
         <button v-if="!authUser" class="login-btn" @click="login">飞书登录</button>
         <div v-else class="user-menu">
-          <div class="user-chip" :title="authUser.name" @click.stop="toggleUserCard">
+          <button class="user-chip" :title="authUser.name" :aria-expanded="showUserCard" @click.stop="toggleUserCard">
             <img v-if="authUser.has_avatar" :src="`${apiBase}/api/auth/avatar`" class="avatar" alt="" />
+            <span v-else class="avatar">{{ (authUser.name || authUser.en_name || '我').slice(0, 1) }}</span>
             <span class="uname">{{ authUser.name || authUser.en_name }}</span>
-          </div>
+            <UiIcon name="down" :size="14" />
+          </button>
         </div>
         <!-- 名片卡片 Teleport 到 body：topbar 有 z-index:20 会形成层叠上下文，
              卡片在内部会被高 z-index 的页面元素（弹窗等）盖住，必须逃出来 -->
@@ -187,12 +188,11 @@ const handleRefresh = () => {
             <button class="logout-btn" @click="showUserCard = false; logout()">退出登录</button>
           </div>
         </Teleport>
-[% endif %]
       </div>
+[% endif %]
     </header>
 
-    <main class="workspace">
-      <nav class="side-nav" aria-label="主导航">
+    <nav class="side-nav" aria-label="主导航">
         <RouterLink
           v-for="item in pages"
           :key="item.name"
@@ -201,14 +201,11 @@ const handleRefresh = () => {
           exact-active-class="active"
           :title="item.meta.label"
         >
-          <span class="nav-icon" aria-hidden="true">{{ item.meta.icon }}</span>
-          <span class="nav-label">{{ item.meta.label }}</span>
+          <UiIcon :name="item.meta.icon" />
+          <span class="nav-label">{{ app.ui === 'signal' ? item.meta.short || item.meta.label : item.meta.label }}</span>
         </RouterLink>
-      </nav>
-      <div
-        class="page-content"
-        :class="$route.meta.centered ? 'page-content--centered' : 'page-content--stretch'"
-      >
+    </nav>
+    <main class="workspace" :class="{ 'workspace-home': $route.name === 'home' }">
 [% if enable_terminal %]
         <RouterView v-slot="{ Component }">
           <KeepAlive include="TerminalPanel">
@@ -218,7 +215,6 @@ const handleRefresh = () => {
 [% else %]
         <RouterView />
 [% endif %]
-      </div>
     </main>
 [% if enable_feishu_notify or enable_feishu_bitable %]
     <!-- 飞书自测弹层：Teleport 到 body 置顶（topbar 的 backdrop-filter 会困住内部弹层） -->

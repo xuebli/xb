@@ -11,6 +11,8 @@ from pathlib import Path
 
 import yaml
 
+from .ui import DEFAULT_UI, UI_STYLES
+
 MANIFEST_NAME = ".xb.json"
 
 # 特性名 → 模板渲染上下文的开关变量
@@ -109,6 +111,19 @@ def _read_backend_port(project_dir: Path) -> int | None:
     return None
 
 
+def _read_appearance(project_dir: Path) -> dict:
+    index = project_dir / "frontend/index.html"
+    html = index.read_text(encoding="utf-8") if index.exists() else ""
+    match = re.search(r'data-ui="([a-z]+)"', html)
+    # 旧项目没有标记，优先沿用用户已有的图标。
+    return {
+        "ui": match[1] if match and match[1] in UI_STYLES else DEFAULT_UI,
+        "custom_icon": 'data-custom-icon' in html or (
+            not match and (project_dir / "frontend/public/app-icon.png").exists()
+        ),
+    }
+
+
 def infer_manifest(project_dir: Path) -> dict:
     """老项目无清单时按特征文件推断渲染上下文。"""
     package_name = _read_package_name(project_dir)
@@ -118,6 +133,7 @@ def infer_manifest(project_dir: Path) -> dict:
         "package_name": package_name,
         "display_name": _read_display_name(project_dir, package_name),
         "backend_port": _read_backend_port(project_dir),
+        **_read_appearance(project_dir),
         "features": features,
     }
 
@@ -134,6 +150,9 @@ def load_or_infer(project_dir: Path) -> tuple[dict, bool]:
     if inferred:
         manifest = infer_manifest(project_dir)
     manifest.setdefault("features", [])
+    if "ui" not in manifest or "custom_icon" not in manifest:
+        for key, value in _read_appearance(project_dir).items():
+            manifest.setdefault(key, value)
     live_port = _read_backend_port(project_dir)
     if live_port is not None:
         manifest["backend_port"] = live_port

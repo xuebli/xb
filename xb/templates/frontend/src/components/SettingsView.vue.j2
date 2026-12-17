@@ -1,5 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import AppearancePicker from './AppearancePicker.vue'
+import UiIcon from './UiIcon.vue'
 
 // 后端基地址：开发态走 dev.py 注入的 VITE_API_BASE；打包态同源相对路径
 const API_BASE = import.meta.env.VITE_API_BASE || ''
@@ -10,6 +12,7 @@ const error = ref('')
 const message = ref('')
 const schema = ref([])
 const form = ref({})
+const sectionNames = { ports: '服务端口', auth: '登录设置', feishu: '飞书配置' }
 let original = {}
 const restartKeys = ref([])
 // 密钥小眼睛：key → 是否显示落盘原文（obf1 密文，不是解密后的明文）
@@ -104,7 +107,6 @@ onMounted(load)
   <div class="settings-view">
     <div class="settings-head">
       <div>
-        <p class="settings-kicker">Settings</p>
         <h2>应用设置</h2>
       </div>
       <button class="settings-save" :disabled="saving || loading || !schema.length" @click="save">
@@ -112,14 +114,15 @@ onMounted(load)
       </button>
     </div>
 
-    <div v-if="loading" class="settings-state">加载中...</div>
+    <AppearancePicker />
+    <div v-if="loading" class="settings-state">正在读取配置…</div>
     <div v-else-if="error" class="settings-state settings-state--error" role="alert">{{ error }}</div>
 
     <template v-if="!loading && schema.length">
       <p v-if="message" class="settings-state settings-state--ok" role="status">{{ message }}</p>
 
       <section v-for="group in groups" :key="group.name" class="settings-card">
-        <h3>{{ group.name }}</h3>
+        <h3>{{ sectionNames[group.name] || group.name }}</h3>
         <label v-for="field in group.fields" :key="field.key" class="settings-field">
           <span class="field-label" :title="field.key">
             {{ field.label }}
@@ -162,7 +165,7 @@ onMounted(load)
               class="eye-btn"
               :title="revealed[field.key] ? '隐藏落盘密文' : '查看落盘密文'"
               @click="toggleReveal(field.key)"
-            >{{ revealed[field.key] ? '🙈' : '👁' }}</button>
+            ><UiIcon :name="revealed[field.key] ? 'close' : 'eye'" :size="17" /></button>
           </span>
 
           <input
@@ -202,17 +205,8 @@ onMounted(load)
   gap: 16px;
 }
 
-.settings-kicker {
-  margin: 0;
-  color: var(--accent);
-  font-size: 0.78rem;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
 .settings-head h2 {
-  margin: 6px 0 0;
+  margin: 0;
   color: var(--text-h);
   font-size: 1.6rem;
 }
@@ -222,8 +216,8 @@ onMounted(load)
   padding: 0 18px;
   border: 0;
   border-radius: 8px;
-  background: linear-gradient(135deg, #7c3aed, #06b6d4);
-  color: #fff;
+  background: var(--primary);
+  color: var(--on-primary);
   font-weight: 700;
   cursor: pointer;
 }
@@ -235,11 +229,9 @@ onMounted(load)
 
 .settings-card {
   padding: 20px 24px;
-  border: 1px solid rgba(124, 58, 237, 0.16);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
-  box-shadow: var(--shadow-soft);
-  backdrop-filter: blur(18px);
 }
 
 .settings-card h3 {
@@ -293,6 +285,8 @@ onMounted(load)
 .settings-field input[type='password'],
 .settings-field select {
   height: 36px;
+  min-width: 0;
+  width: 100%;
   max-width: 320px;
   padding: 0 12px;
   border: 1px solid var(--border);
@@ -329,6 +323,7 @@ onMounted(load)
   cursor: pointer;
   padding: 2px 4px;
   opacity: 0.65;
+  color: var(--text-h);
 }
 .eye-btn:hover { opacity: 1; }
 

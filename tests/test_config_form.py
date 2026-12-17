@@ -20,6 +20,21 @@ def test_toggle_switches_rows():
     assert form._row("terminal")["checked"] is False
 
 
+def test_ui_choice_cycles_without_changing_other_options(capsys):
+    form = make_form({"ui": "landscape", "logs": True})
+    _cursor_key(form, "ui")
+    form.render()
+    assert "● 山岚手卷" in capsys.readouterr().out
+    form.toggle()
+    assert form.collect()["ui"] == "signal"
+    form.cycle_choice(1)
+    assert form.collect()["ui"] == "precision"
+    form.cycle_choice(-1)
+    result = form.collect()
+    assert result["ui"] == "signal" and result["logs"] is True
+    assert make_form().collect()["ui"] == "precision"
+
+
 def test_text_row_clears_default_on_first_check():
     form = make_form()
     _cursor_key(form, "port")

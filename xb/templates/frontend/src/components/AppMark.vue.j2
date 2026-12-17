@@ -1,0 +1,22 @@
+<script setup>
+import { useAppStore } from '../stores/app'
+const app = useAppStore()
+const custom = document.documentElement.hasAttribute('data-custom-icon')
+</script>
+
+<template>
+  <img v-if="custom" src="/app-icon.png" alt="" class="brand-mark" />
+  <svg v-else-if="app.ui === 'landscape'" class="brand-mark" viewBox="0 0 48 38" aria-hidden="true">
+    <path fill="currentColor" d="M1 31 19 6l5 7-13 18zM15 31 33 5l7 10-12 16zM32 31l9.8-13.6L48 31z"/>
+    <circle cx="11.5" cy="7.5" r="4.4" fill="#ea6941"/>
+  </svg>
+  <svg v-else-if="app.ui === 'signal'" class="brand-mark" viewBox="0 0 40 40" fill="currentColor" aria-hidden="true">
+    <g v-for="(row,y) in ['1100011','0110110','0011100','0001000','0011100','0110110','1100011']" :key="y">
+      <template v-for="(cell,x) in row" :key="x"><rect v-if="cell === '1'" :x="x*5.85" :y="y*5.85" width="4.84" height="4.84" rx=".9" /></template>
+    </g>
+  </svg>
+  <svg v-else class="brand-mark" viewBox="0 0 48 36" aria-hidden="true">
+    <path fill="currentColor" d="M0 34 18 2h11L11 34zM20 34 38 2h10L30 34zM0 2h11l3.3 5.9L8.6 17z"/>
+    <path fill="#ff5e1f" d="m33.7 28.1 5.6-9.5L48 34H37z"/>
+  </svg>
+</template>

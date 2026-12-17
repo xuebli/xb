@@ -145,6 +145,9 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .terminal-page {
+  --terminal-bg: var(--surface);
+  --terminal-toolbar-bg: var(--surface-soft);
+  --terminal-border: var(--border);
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -152,9 +155,9 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   background: var(--terminal-bg, #0a0e17);
-  border-radius: 0;
+  border-radius: var(--radius);
   overflow: hidden;
-  border: 0;
+  border: 1px solid var(--border);
 }
 
 .terminal-toolbar {
@@ -184,18 +187,18 @@ onBeforeUnmount(() => {
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
-  color: #8b95a8;
+  color: var(--muted);
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
 }
 
-.term-tab:hover { background: rgba(59, 130, 246, 0.1); color: #d6dded; }
+.term-tab:hover { background: var(--surface); color: var(--text-h); }
 
 .term-tab.active {
-  background: rgba(59, 130, 246, 0.16);
-  border-color: rgba(59, 130, 246, 0.34);
-  color: #f0f4ff;
+  background: var(--accent-soft);
+  border-color: var(--border-strong);
+  color: var(--accent);
 }
 
 .dot {
@@ -223,12 +226,12 @@ onBeforeUnmount(() => {
   border: 1px dashed rgba(139, 149, 168, 0.4);
   border-radius: 6px;
   background: transparent;
-  color: #8b95a8;
+  color: var(--muted);
   font-size: 13px;
   cursor: pointer;
   flex-shrink: 0;
 }
-.term-new:hover { border-color: #3b82f6; color: #93c5fd; }
+.term-new:hover { border-color: var(--accent); color: var(--accent); }
 
 .toolbar-right {
   display: flex;
@@ -241,12 +244,12 @@ onBeforeUnmount(() => {
   font-size: 11px;
   padding: 3px 8px;
   border-radius: 4px;
-  background: var(--color-border, #1e2740);
-  color: var(--color-text-muted, #5a6478);
+  background: var(--surface);
+  color: var(--muted);
 }
 
 .status-indicator.connected {
-  color: #22c55e;
+  color: var(--green);
   background: rgba(34, 197, 94, 0.1);
   border: 1px solid rgba(34, 197, 94, 0.2);
 }
@@ -273,8 +276,8 @@ onBeforeUnmount(() => {
 }
 
 .connect-btn {
-  background: var(--color-primary, #3b82f6);
-  color: #fff;
+  background: var(--primary);
+  color: var(--on-primary);
 }
 .connect-btn:hover { opacity: 0.9; }
 
@@ -286,6 +289,7 @@ onBeforeUnmount(() => {
 
 .ssh-form {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
@@ -299,14 +303,14 @@ onBeforeUnmount(() => {
   border: 1px solid var(--terminal-border, #1e2740);
   border-radius: 6px;
   background: var(--terminal-bg, #0a0e17);
-  color: #d6dded;
+  color: var(--text-h);
+  flex: 1 1 140px;
+  min-width: 0;
   font-size: 12px;
   width: 140px;
   outline: none;
 }
-.ssh-input:focus { border-color: #3b82f6; }
-.ssh-input::placeholder { color: #5a6478; }
-:global(:root[data-theme='light']) .ssh-input { color: #1e293b; background: #fff; }
+.ssh-input:focus { border-color: var(--accent); }
 
 .terminal-slot {
   flex: 1 1 auto;
@@ -319,19 +323,7 @@ onBeforeUnmount(() => {
   flex: 1;
   display: grid;
   place-items: center;
-  color: #5a6478;
+  color: var(--muted);
   font-size: 13px;
 }
-
-:global(:root[data-theme='light']) .terminal-page {
-  --terminal-bg: #f8fafc;
-  --terminal-toolbar-bg: #eef2f7;
-  --terminal-border: #dbe3ee;
-}
-:global(:root[data-theme='light']) .term-tab { color: #64748b; }
-:global(:root[data-theme='light']) .term-tab:hover { background: rgba(37, 99, 235, 0.08); color: #1e293b; }
-:global(:root[data-theme='light']) .term-tab.active { background: rgba(37, 99, 235, 0.12); border-color: rgba(37, 99, 235, 0.28); color: #1e293b; }
-:global(:root[data-theme='light']) .term-new { color: #64748b; border-color: rgba(100, 116, 139, 0.4); }
-:global(:root[data-theme='light']) .status-indicator { background: #e2e8f0; color: #64748b; }
-:global(:root[data-theme='light']) .empty-state { color: #64748b; }
 </style>

@@ -21,7 +21,7 @@ async function checkUpdateFromModal() {
 </script>
 
 <template>
-  <span
+  <button type="button"
     class="version-badge"
 [% if enable_update %]
     :title="updatePanelRef?.hasUpdate ? '发现新版本，点击查看' : '点击查看更新与提交记录'"
@@ -35,7 +35,7 @@ async function checkUpdateFromModal() {
     <span v-if="updatePanelRef?.loading" class="loading-dot">...</span>
     <span v-else-if="updatePanelRef?.hasUpdate" class="update-dot"></span>
 [% endif %]
-  </span>
+  </button>
 
 [% if enable_update %]
   <!-- 更新检查逻辑（不可见，仅承载更新弹窗与状态） -->
@@ -72,28 +72,26 @@ async function checkUpdateFromModal() {
 
 <style scoped>
 .version-badge {
-  height: 34px;
+  height: 24px;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-left: 6px;
-  padding: 0 13px;
+  padding: 0 6px;
   vertical-align: middle;
-  border: 1px solid rgba(226, 232, 240, 0.9);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.82);
-  color: #64748b;
-  font-size: 0.86rem;
-  font-weight: 800;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-soft);
+  color: var(--muted);
+  font: 500 12px var(--mono);
   cursor: pointer;
   user-select: none;
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.05);
   transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease;
 }
 
 .version-badge:hover {
-  background: #fff;
-  color: #334155;
+  background: var(--accent-soft);
+  color: var(--accent);
   transform: translateY(-1px);
 }
 
@@ -240,16 +238,9 @@ async function checkUpdateFromModal() {
 }
 
 /* === 暗色模式 === */
-:root[data-theme='dark'] .version-badge {
-  background: rgba(30, 35, 50, 0.82);
-  border-color: rgba(139, 92, 246, 0.24);
-  color: #94a3b8;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.2);
-}
-
-:root[data-theme='dark'] .version-badge:hover {
-  background: rgba(40, 48, 68, 0.9);
-  color: #f1f5f9;
+:root:not([data-ui='precision']) .version-badge { background: none; border: 0; padding: 0; }
+@media(max-width:640px) {
+  .version-badge { height:16px; font-size:11px; padding:0; border:0; background:none; }
 }
 
 :root[data-theme='dark'] .version-modal {

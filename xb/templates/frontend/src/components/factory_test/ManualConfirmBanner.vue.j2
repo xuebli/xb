@@ -87,12 +87,17 @@ const hasCommand = computed(() => props.commandKey.includes(':') && props.comman
 }
 
 .manual-modal {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
+  overflow-wrap: anywhere;
   background: var(--bg);
   border-radius: 12px;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
   max-width: 560px;
   width: 90%;
-  animation: slideUp 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+  animation: slideUp 0.2s ease-out;
   border: 1px solid var(--border);
 }
 
@@ -102,6 +107,9 @@ const hasCommand = computed(() => props.commandKey.includes(':') && props.comman
 
 .manual-header {
   display: flex;
+  flex: none;
+  max-height: 32dvh;
+  overflow-y: auto;
   align-items: center;
   gap: 14px;
   padding: 24px 28px 20px;
@@ -117,6 +125,7 @@ const hasCommand = computed(() => props.commandKey.includes(':') && props.comman
 
 .manual-title-group {
   flex: 1;
+  min-width: 0;
 }
 
 .manual-title {
@@ -146,6 +155,8 @@ const hasCommand = computed(() => props.commandKey.includes(':') && props.comman
 }
 
 .manual-body {
+  min-height: 0;
+  overflow-y: auto;
   padding: 20px 28px;
 }
 
@@ -188,17 +199,21 @@ const hasCommand = computed(() => props.commandKey.includes(':') && props.comman
 }
 
 .manual-actions {
-  display: flex;
+  flex: none;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
   gap: 12px;
   padding: 20px 28px 24px;
   border-top: 1px solid var(--border);
 }
 
 .btn {
-  flex: 1;
   border: none;
   border-radius: 8px;
-  padding: 14px 20px;
+  padding: 12px 8px;
+  min-height: 44px;
+  white-space: nowrap;
   font-size: 15px;
   font-weight: 700;
   cursor: pointer;
@@ -210,22 +225,14 @@ const hasCommand = computed(() => props.commandKey.includes(':') && props.comman
 }
 
 .btn-start {
-  background: var(--blue);
-  color: #fff;
+  background: var(--primary);
+  color: var(--on-primary);
 }
 
-.btn-start:hover {
-  background: #2563eb;
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(59, 130, 246, 0.4);
-}
-
-:root[data-theme='dark'] .btn-start:hover {
-  box-shadow: 0 4px 12px rgba(59, 130, 246, 0.3);
-}
+.btn-start:hover { filter:brightness(1.06); }
 
 .btn-pass {
-  background: var(--green);
+  background: #117153;
   color: #fff;
 }
 
@@ -255,9 +262,23 @@ const hasCommand = computed(() => props.commandKey.includes(':') && props.comman
 }
 
 .btn-stop {
-  flex: 0 0 auto;
   background: #475569;
   color: #fff;
+}
+
+@media (max-width: 560px), (max-height: 540px) {
+  .manual-header, .manual-body, .manual-actions { padding: 12px 14px; }
+  .manual-header { gap: 10px; }
+  .manual-icon { font-size: 26px; }
+  .manual-item-name { font-size: 18px; }
+  .manual-item-label { margin-top: 2px; }
+  .manual-actions { gap: 8px; }
+  .btn { padding: 9px 6px; font-size: 14px; }
+}
+
+@media (max-width: 560px) {
+  .manual-actions { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .btn-stop:nth-child(3) { grid-column: 1 / -1; }
 }
 
 .btn-stop:hover {
@@ -309,7 +330,7 @@ const hasCommand = computed(() => props.commandKey.includes(':') && props.comman
 @keyframes slideUp {
   from {
     opacity: 0;
-    transform: translateY(40px) scale(0.95);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;

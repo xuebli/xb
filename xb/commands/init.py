@@ -21,6 +21,7 @@ from ..utils.config_form import run_config_form
 from ..utils.dependency_mirrors import npm_mirror_env
 from ..utils.manifest import save_manifest
 from ..utils.template_engine import TemplateEngine
+from ..utils.ui import DEFAULT_UI, UI_STYLES
 from ..utils.validators import validate_package_name
 from ..utils.version_check import get_latest_if_newer
 from .upgrade import install_upgrade
@@ -196,6 +197,13 @@ class XbGroup(click.Group):
     ),
 )
 @click.option(
+    "--ui",
+    type=click.Choice(tuple(UI_STYLES), case_sensitive=False),
+    default=DEFAULT_UI,
+    show_default=True,
+    help="界面风格：" + "、".join(f"{key} {label}" for key, label in UI_STYLES.items()),
+)
+@click.option(
     "--port",
     "port",
     type=click.IntRange(min=1, max=65534),
@@ -297,6 +305,7 @@ def init_command(
     feishu_notify: bool,
     feishu_bitable: bool,
     skip_install: bool,
+    ui: str = DEFAULT_UI,
 ):
     """
     初始化项目结构
@@ -307,6 +316,7 @@ def init_command(
 
     示例:
         xb init demo
+        xb init myapp --ui landscape
         xb init myapp --terminal
         xb init myapp --update
         xb init /home/user/projects/myapp
@@ -377,6 +387,7 @@ def init_command(
         package_name,
         {
             "display_name": display_name,
+            "ui": ui,
             "port": port,
             "terminal": terminal,
             "update": update,
@@ -390,6 +401,7 @@ def init_command(
         },
     )
     display_name = form_result["display_name"]
+    ui = form_result["ui"]
     port = form_result["port"]
     terminal = form_result["terminal"]
     update = form_result["update"]
@@ -459,6 +471,7 @@ def init_command(
             enable_feishu_notify=feishu_notify,
             enable_feishu_bitable=feishu_bitable,
             icon_path=icon_path,
+            ui=ui,
         )
 
         # 安装前端和 Electron 依赖（生成 package-lock.json 纳入首次 commit）
@@ -541,6 +554,8 @@ def init_command(
                 "package_name": package_name,
                 "display_name": display_name,
                 "backend_port": port,
+                "ui": ui,
+                "custom_icon": icon_path is not None,
                 "features": enabled_features,
             },
         )
@@ -562,6 +577,7 @@ def init_command(
             Panel.fit(
                 f"[bold green]✓ 项目创建成功![/bold green]\n\n"
                 f"项目位置: [cyan]{target_dir}[/cyan]\n"
+                f"界面风格: [cyan]{UI_STYLES[ui]}[/cyan]（可在「应用设置 → 外观」切换）\n"
                 f"{git_line}\n"
                 f"[bold]下一步:[/bold]\n"
                 f"  cd {target_dir}\n"

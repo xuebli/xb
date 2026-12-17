@@ -1,20 +1,51 @@
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 
-// 跨页面显示偏好。只在本机保存主题，不保存凭证。
+export const styles = [[ ui_styles | tojson ]]
+export const modes = { system: '跟随系统', light: '浅色', dark: '深色' }
+const key = 'xb:[[ package_name ]]:appearance'
+const defaultUi = document.documentElement.dataset.ui
+
+// 外观是当前项目的本机偏好，不改共享配置。旧版 theme 只用于首次迁移。
 export const useAppStore = defineStore('app', () => {
-  const theme = localStorage.getItem('theme')
-  const isDark = ref(theme ? theme === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches)
+  const system = window.matchMedia('(prefers-color-scheme: dark)')
+  const systemDark = ref(system.matches)
+  const syncSystem = event => { systemDark.value = event.matches }
+  system.addEventListener('change', syncSystem)
+  onScopeDispose(() => system.removeEventListener('change', syncSystem))
 
-  watch(isDark, dark => {
-    const value = dark ? 'dark' : 'light'
-    document.documentElement.dataset.theme = value
-    localStorage.setItem('theme', value)
-  }, { immediate: true })
+  let saved
+  try {
+    saved = JSON.parse(localStorage.getItem(key)) ?? { mode: localStorage.getItem('theme') }
+  } catch { /* 无法读取偏好时使用创建项目时的风格 */ }
+  const ui = ref(Object.hasOwn(styles, saved?.ui) ? saved.ui : defaultUi)
+  const mode = ref(Object.hasOwn(modes, saved?.mode) ? saved.mode : 'system')
+  const isDark = computed(() => mode.value === 'system' ? systemDark.value : mode.value === 'dark')
+  const theme = computed(() => isDark.value ? 'dark' : 'light')
+  const storageError = ref(false)
+
+  watch([ui, theme], ([name, brightness]) => {
+    document.documentElement.dataset.ui = name
+    document.documentElement.dataset.theme = brightness
+  }, { immediate: true, flush: 'sync' })
+
+  watch([ui, mode], ([name, brightness]) => {
+    try {
+      localStorage.setItem(key, JSON.stringify({ ui: name, mode: brightness }))
+      storageError.value = false
+    } catch {
+      storageError.value = true
+    }
+  }, { flush: 'sync' })
 
   function toggleTheme() {
-    isDark.value = !isDark.value
+    mode.value = isDark.value ? 'light' : 'dark'
   }
 
-  return { isDark, toggleTheme }
+  function resetAppearance() {
+    ui.value = defaultUi
+    mode.value = 'system'
+  }
+
+  return { ui, mode, theme, isDark, storageError, toggleTheme, resetAppearance }
 })

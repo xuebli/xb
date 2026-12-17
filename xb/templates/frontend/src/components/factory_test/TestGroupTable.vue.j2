@@ -68,6 +68,7 @@ function onToggleStandalone(item) {
 
 <style scoped>
 .group-card {
+  overflow-x: auto;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -94,6 +95,7 @@ function onToggleStandalone(item) {
 }
 
 .item-table {
+  min-width: 740px;
   width: 100%;
   table-layout: fixed;
   border-collapse: collapse;
@@ -114,11 +116,11 @@ function onToggleStandalone(item) {
   white-space: nowrap;
 }
 
-.col-name { width: 15%; }
-.col-method { width: 26%; }
-.col-std { width: 15%; }
-.col-standalone { width: 60px; text-align: center; }
-.col-result { width: 24%; }
+/* 结果列使用剩余空间，避免固定列与百分比列的宽度相加超过表格。 */
+.col-name { width: 14%; }
+.col-method { width: 23%; }
+.col-std { width: 14%; }
+.item-table .col-standalone { width: 80px; text-align: center; }
 
 .item-name {
   font-weight: 600;

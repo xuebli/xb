@@ -1,0 +1,46 @@
+<script setup>
+import { computed } from 'vue'
+const props = defineProps({ value: { type: String, required: true } })
+// 5×7 字模，亮点由 2×2 的圆点组成，SVG 随容器缩放，不依赖特定系统字体。
+const glyphs = {
+  0: [14, 27, 17, 17, 17, 27, 14], 1: [4, 12, 20, 4, 4, 4, 31],
+  2: [14, 17, 1, 2, 4, 8, 31], 3: [30, 1, 1, 14, 1, 1, 30],
+  4: [2, 6, 10, 18, 31, 2, 2], 5: [31, 16, 16, 30, 1, 1, 30],
+  6: [14, 16, 16, 30, 17, 17, 14], 7: [31, 1, 2, 4, 8, 8, 8],
+  8: [14, 17, 17, 14, 17, 17, 14], 9: [14, 17, 17, 15, 1, 1, 14],
+  '-': [0, 0, 0, 31, 0, 0, 0],
+}
+const paths = Object.fromEntries(Object.entries(glyphs).map(([key, rows]) => {
+  let path = ''
+  rows.forEach((mask, y) => {
+    for (let x = 0; x < 5; x++) {
+      if (mask & (16 >> x)) path += `M${x * 10} ${y * 10}h10v10h-10z`
+    }
+  })
+  return [key, path]
+}))
+const parts = computed(() => props.value.split(':'))
+</script>
+
+<template>
+  <div class="display-clock" role="img" :aria-label="`已连续运行 ${value}`">
+    <svg :viewBox="`0 0 ${value.length * 60 - 90} 70`" fill="url(#diode)" aria-hidden="true">
+      <defs><pattern id="diode" width="5" height="5" patternUnits="userSpaceOnUse">
+        <circle cx="2.5" cy="2.5" r="2.08" fill="currentColor" />
+      </pattern></defs>
+      <g v-for="(part, i) in parts" :key="i" :transform="`translate(${i ? (parts[0].length - 2) * 60 + i * 140 : 0},0)`">
+        <path v-if="i" d="M-20 20h10v10h-10zM-20 40h10v10h-10z" />
+        <path v-for="(digit, j) in part" :key="j" :d="paths[digit]" :transform="`translate(${j*60},0)`" />
+      </g>
+    </svg>
+    <div class="units" aria-hidden="true"><span>时</span><span>分</span><span>秒</span></div>
+  </div>
+</template>
+
+<style scoped>
+.display-clock { width: min(382px, 100%); color:var(--text-h); }
+svg { display:block; width:100%; }
+.units { display:flex; justify-content:space-between; margin-top:16px; color:var(--muted); font-size:13px; }
+span { width:28%; display:flex; align-items:center; gap:11px; }
+span::before, span::after { content:''; height:1px; background:var(--border); flex:1; }
+</style>

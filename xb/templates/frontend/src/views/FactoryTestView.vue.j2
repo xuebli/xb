@@ -3,6 +3,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useFactoryTestStore } from '../stores/factoryTest'
+import UiIcon from '../components/UiIcon.vue'
 import CsvEditor from '../components/factory_test/CsvEditor.vue'
 import ManualConfirmBanner from '../components/factory_test/ManualConfirmBanner.vue'
 import TestGroupTable from '../components/factory_test/TestGroupTable.vue'
@@ -177,10 +178,10 @@ onBeforeUnmount(() => {
       </label>
 [% endif %]
       <button class="btn btn-start" :disabled="!session || isActive || loading || saveFailed || !!problem" @click="startTest">
-        ▶ 开始测试
+        <UiIcon name="play" :size="16" />开始测试
       </button>
-      <button class="btn btn-stop" :disabled="!isActive" @click="stopTest">⏹ 停止</button>
-      <button class="btn btn-plain" :disabled="isActive || saveFailed || loading" @click="csvEditorRef?.open()">📝 编辑测试项</button>
+      <button class="btn btn-stop" :disabled="!isActive" @click="stopTest"><UiIcon name="stop" :size="16" />停止</button>
+      <button class="btn btn-plain" :disabled="isActive || saveFailed || loading" @click="csvEditorRef?.open()"><UiIcon name="settings" :size="16" />编辑测试项</button>
       <span class="connection-state" role="status">{{ connectionText }}</span>
       <span class="summary-text">{{ summaryText }}</span>
     </div>
@@ -232,6 +233,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .factory-test {
+  /* 表格按工作区实际宽度排版，不能反过来把精密机匣的顶栏网格撑宽。 */
+  container: factory / inline-size;
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -264,9 +267,12 @@ onBeforeUnmount(() => {
 }
 
 .btn {
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
   border: none;
-  border-radius: var(--radius);
-  padding: 10px 20px;
+  border-radius: var(--button-radius);
+  padding: 10px 14px;
   font-size: 14px;
   font-weight: 700;
   cursor: pointer;
@@ -274,8 +280,8 @@ onBeforeUnmount(() => {
 }
 
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.btn-start { background: var(--green); }
-.btn-stop { background: #ef4444; }
+.btn-start,.retry-report { background: var(--primary); color:var(--on-primary); }
+.btn-stop { background: #b83329; }
 .btn-plain {
   background: var(--surface);
   color: var(--text);
@@ -313,7 +319,6 @@ onBeforeUnmount(() => {
 }
 .save-failed strong { font-size: 18px; }
 .save-failed p { margin: 6px 0 0; font-size: 14px; }
-.retry-report { background: var(--accent-dark); }
 
 .result-duration {
   font-size: 14px;
@@ -326,13 +331,13 @@ onBeforeUnmount(() => {
 
 .content-grid {
   display: grid;
-  grid-template-columns: 1fr 380px;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 28%);
   gap: 14px;
   align-items: start;
 }
 
-@media (max-width: 1100px) {
-  .content-grid { grid-template-columns: 1fr; }
+@container factory (max-width: 1100px) {
+  .content-grid { grid-template-columns: minmax(0,1fr); }
 }
 .notify-check {
   display: inline-flex;

@@ -4,6 +4,7 @@ from click.testing import CliRunner
 
 import xb.commands.init as init_module
 from xb import cli
+from xb.utils.manifest import load_manifest
 
 
 def test_upgrade_option_runs_without_subcommand(monkeypatch):
@@ -74,6 +75,32 @@ def test_plain_init_has_no_update(monkeypatch, tmp_path):
     assert captured["enable_update"] is False
     assert captured["enable_terminal"] is False
     assert captured["enable_logs"] is False
+    assert captured["ui"] == "precision"
+
+
+@pytest.mark.parametrize("style", ["precision", "landscape", "signal"])
+def test_init_ui_matches_manifest_and_generated_assets(tmp_path, monkeypatch, style):
+    from PIL import Image
+
+    monkeypatch.setattr(init_module, "get_latest_if_newer", lambda _: None)
+    monkeypatch.setattr(init_module, "init_git_repo", lambda *_: True)
+    root = tmp_path / "demo"
+    result = CliRunner().invoke(init_module.init_command, [str(root), "--ui", style, "--skip-install"])
+    assert result.exit_code == 0, result.output
+    assert load_manifest(root)["ui"] == style
+    assert f'data-ui="{style}"' in (root / 'frontend/index.html').read_text(encoding='utf-8')
+    for name in ('precision', 'landscape', 'signal'):
+        for mode in ('dark', 'light'):
+            with Image.open(root / f'frontend/public/themes/{name}-{mode}.webp') as image:
+                assert image.width >= 1000
+                image.verify()
+
+
+def test_invalid_ui_is_rejected_before_creation(tmp_path):
+    root = tmp_path / 'demo'
+    result = CliRunner().invoke(init_module.init_command, [str(root), '--ui', 'unknown'])
+    assert result.exit_code != 0 and '--ui' in result.output
+    assert not root.exists()
 
 
 def test_display_name_passed_through(monkeypatch, tmp_path):

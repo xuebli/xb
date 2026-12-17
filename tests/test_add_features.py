@@ -1,4 +1,4 @@
-"""xb add 扩展能力测试：YAML 顶层键追加、文件删除语义、全特性矩阵、verify 探测。"""
+"""xb add 扩展能力测试：YAML 顶层键追加、工作台合并、全特性矩阵、verify 探测。"""
 
 import http.server
 import io
@@ -83,19 +83,20 @@ def test_yaml_append_nested_keys_user_values_preserved():
     assert "receive_id" in data["feishu"]
 
 
-# ---------------------------------------------------------------- 文件删除语义
+# ---------------------------------------------------------------- 工作台合并
 
 
-def test_csv_test_deletes_untouched_dashboard_home(tmp_path):
-    """csv-test 项目看板即首页：用户没碰过的 DashboardHome.vue 应被移除。"""
-    project = _make_project(tmp_path)
-    assert (project / "frontend/src/components/DashboardHome.vue").exists()
-
-    result = _add(project, "csv-test")
-
-    assert "frontend/src/components/DashboardHome.vue" in result.deleted
-    assert not (project / "frontend/src/components/DashboardHome.vue").exists()
-    assert (project / "backend/services/factory_test/runner.py").exists()
+@pytest.mark.parametrize('terminal', [False, True])
+def test_csv_test_keeps_workspace_and_adds_shortcuts(tmp_path, terminal):
+    project = _make_project(tmp_path, enable_terminal=terminal)
+    result = _add(project, 'csv-test')
+    assert not result.conflicts
+    home = (project / 'frontend/src/components/DashboardHome.vue').read_text(encoding='utf-8')
+    assert '进入产测' in home and '查看看板' in home
+    routes = (project / 'frontend/src/router/index.js').read_text(encoding='utf-8')
+    assert routes.count('DashboardHome.vue') == 1
+    assert ("path: '/terminal'" in routes) == terminal
+    assert (project / 'backend/services/factory_test/runner.py').exists()
 
 
 def test_adding_a_page_on_old_template_points_to_sync_before_writing(tmp_path):
@@ -108,8 +109,8 @@ def test_adding_a_page_on_old_template_points_to_sync_before_writing(tmp_path):
     assert not (project / 'backend/api/logs.py').exists()
 
 
-def test_csv_test_skips_user_modified_dashboard_home(tmp_path):
-    """用户改过的 DashboardHome.vue 不删，交人工确认。"""
+def test_csv_test_preserves_custom_workspace(tmp_path):
+    """合并产测入口时保留用户对首页的独立修改。"""
     project = _make_project(tmp_path)
     home = project / "frontend/src/components/DashboardHome.vue"
     home.write_text(home.read_text(encoding="utf-8") + "\n<!-- 我的改动 -->\n", encoding="utf-8")
@@ -118,11 +119,9 @@ def test_csv_test_skips_user_modified_dashboard_home(tmp_path):
 
     result = _add(project, "csv-test")
 
-    assert home.exists()  # 未删
-    skip = next(
-        s for s in result.skipped if s.relpath == "frontend/src/components/DashboardHome.vue"
-    )
-    assert "人工确认" in skip.note
+    assert not result.conflicts
+    merged = home.read_text(encoding='utf-8')
+    assert '我的改动' in merged and '进入产测' in merged and '查看看板' in merged
 
 
 # ---------------------------------------------------------------- 全特性纯净项目矩阵

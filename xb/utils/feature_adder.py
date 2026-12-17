@@ -181,6 +181,8 @@ def _render_tree(target: Path, manifest: dict, extra_flag: str | None) -> None:
         package_name=manifest.get("package_name") or target.name,
         display_name=manifest.get("display_name"),
         backend_port=manifest.get("backend_port"),
+        ui=manifest.get("ui"),
+        custom_icon=manifest.get("custom_icon", False),
         **flags,
     )
 
@@ -350,7 +352,7 @@ def compute_actions(
             continue  # 用户文件已是新模板内容，幂等跳过
         actions.append(FileAction(relpath, "merge"))
 
-    # 特性删除的文件（如 csv-test 项目不生成首页 DashboardHome）
+    # 特性不再需要的文件：只删除与原模板一致的副本。
     for relpath, base_path in sorted(base_files.items()):
         if relpath in theirs_files or relpath in NEVER_MERGE or relpath in YAML_APPEND_FILES:
             continue
@@ -748,6 +750,12 @@ def run_add(
     ).is_file():
         raise AddError(
             f"项目还缺少新版页面路由。请先运行 xb sync 升级模板，再运行 xb add {feature_name}。"
+        )
+    if feature_name in {"logs", "csv-test", "terminal", "feishu-auth"} and not (
+        project_dir / "frontend/src/components/UiIcon.vue"
+    ).is_file():
+        raise AddError(
+            f"项目还没有新版外观组件。请先运行 xb sync，再运行 xb add {feature_name}。"
         )
 
     result = AddResult(feature=feature_name, dry_run=dry_run)

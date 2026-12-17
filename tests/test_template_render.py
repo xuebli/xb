@@ -95,7 +95,7 @@ def test_frontend_and_launcher_regressions(tmp_path):
     app_vue = (target / "frontend" / "src" / "App.vue").read_text(encoding="utf-8")
     assert 'RouterView' in app_vue and 'RouterLink' in app_vue
     home = (target / 'frontend/src/components/DashboardHome.vue').read_text(encoding='utf-8')
-    assert "router.push({ name: 'settingsView' })" in home
+    assert 'to="/settings"' in home
 
     badge = (target / "frontend" / "src" / "components" / "GitVersionBadge.vue").read_text(
         encoding="utf-8"
@@ -1017,8 +1017,12 @@ def test_csv_test_assets(tmp_path):
     )
     assert 'command_registry.register("demo_echo"' in commands
 
-    # 前端：主页 + 6 组件（含看板面板） + API 客户端 + 导航
+    # 产测项目也要生成完整的工作台和它引用的组件。
     for rel in (
+        "frontend/src/components/DashboardHome.vue",
+        "frontend/src/components/SignalClock.vue",
+        "frontend/src/components/workspace.css",
+        "frontend/src/composables/useWorkspace.js",
         "frontend/src/views/FactoryTestView.vue",
         "frontend/src/services/factoryTestApi.js",
         "frontend/src/components/factory_test/CsvEditor.vue",
@@ -1051,10 +1055,10 @@ def test_csv_test_assets(tmp_path):
     routes = (target / 'frontend/src/router/index.js').read_text(encoding='utf-8')
     assert "path: '/dashboard'" in routes
 
-    # csv-test 项目无首页：看板即首页（导航置顶、默认页），DashboardHome 不生成
-    assert not (target / "frontend" / "src" / "components" / "DashboardHome.vue").exists()
-    assert 'DashboardHome' not in routes
-    assert routes.index("'/dashboard'") < routes.index("'/test'")
+    assert 'DashboardHome' in routes
+    assert routes.index("path: '/'") < routes.index("path: '/dashboard'") < routes.index("path: '/test'")
+    home = (target / 'frontend/src/components/DashboardHome.vue').read_text(encoding='utf-8')
+    assert 'to="/dashboard"' in home and 'to="/test"' in home
     assert 'FactoryTestView.vue' in routes and '产测' in routes
 
     # 非 csv-test 项目保持原样：首页在、无看板
@@ -1064,6 +1068,8 @@ def test_csv_test_assets(tmp_path):
     assert not (plain / "frontend/src/composables/useTrendWindow.js").exists()
     plain_routes = (plain / 'frontend/src/router/index.js').read_text(encoding='utf-8')
     assert 'DashboardHome' in plain_routes and 'DashboardView' not in plain_routes
+    plain_home = (plain / 'frontend/src/components/DashboardHome.vue').read_text(encoding='utf-8')
+    assert 'to="/dashboard"' not in plain_home and 'to="/test"' not in plain_home
     assert not (plain / 'frontend/src/stores/factoryTest.js').exists()
     api_js = (target / "frontend" / "src" / "services" / "factoryTestApi.js").read_text(
         encoding="utf-8"

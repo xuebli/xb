@@ -2,24 +2,23 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 // 路由和侧栏共用这一份清单。第一项是默认页面，只有进入页面时才下载对应组件。
 export const pages = [
-[% if enable_csv_test %]
-  { path: '/dashboard', name: 'dashboard', meta: { label: '看板', icon: '📈' },
-    component: () => import('../views/DashboardView.vue') },
-  { path: '/test', name: 'csvTest', meta: { label: '产测', icon: '🧪' },
-    component: () => import('../views/FactoryTestView.vue') },
-[% else %]
-  { path: '/', name: 'home', meta: { label: '首页', icon: '🏠', centered: true },
+  { path: '/', name: 'home', meta: { label: '工作台', icon: 'home' },
     component: () => import('../components/DashboardHome.vue') },
+[% if enable_csv_test %]
+  { path: '/dashboard', name: 'dashboard', meta: { label: '看板', icon: 'board' },
+    component: () => import('../views/DashboardView.vue') },
+  { path: '/test', name: 'csvTest', meta: { label: '产测', icon: 'pulse' },
+    component: () => import('../views/FactoryTestView.vue') },
 [% endif %]
 [% if enable_logs %]
-  { path: '/logs', name: 'logs', meta: { label: '日志', icon: '📜' },
+  { path: '/logs', name: 'logs', meta: { label: '日志', icon: 'logs' },
     component: () => import('../components/LogViewer.vue') },
 [% endif %]
 [% if enable_terminal %]
-  { path: '/terminal', name: 'terminal', meta: { label: '终端', icon: '💻' },
+  { path: '/terminal', name: 'terminal', meta: { label: '终端', icon: 'terminal' },
     component: () => import('../components/TerminalPanel.vue') },
 [% endif %]
-  { path: '/settings', name: 'settingsView', meta: { label: '设置', icon: '⚙' },
+  { path: '/settings', name: 'settingsView', meta: { label: '应用设置', short: '设置', icon: 'settings' },
     component: () => import('../components/SettingsView.vue') },
 ]
 

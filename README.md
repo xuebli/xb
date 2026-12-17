@@ -8,6 +8,7 @@
 
 - 一键初始化完整项目结构（`xb init demo`）
 - UV + FastAPI + Vue 3 + Vue Router + Pinia + Electron 开箱即用
+- 三款界面风格：精密机匣、山岚手卷、数字波场。可在「应用设置 → 外观」切换，明暗模式独立选择。
 - 页面按需加载，支持刷新、前进、后退和直接打开页面地址。通用 WebSocket 模块支持订阅、超时、心跳和重连。
 - 自动安装前端和 Electron 依赖（`npm install`，内置国内镜像源）
 - 自动 `git init` 并提交首个 commit（含 lock 文件）
@@ -81,16 +82,29 @@ xb dev status
 xb dev stop
 ```
 
+### 选择界面风格
+
+```bash
+xb init bench --ui precision            # 精密机匣：顶部导航、橙色操作键（默认）
+xb init studio --ui landscape           # 山岚手卷：日夜山景、左侧目录
+xb init station --ui signal --logs --terminal  # 数字波场：点阵计时、窄工具栏
+```
+
+「应用设置 → 外观」可随时切换风格和「跟随系统 / 浅色 / 深色」，点选立即生效，不需要点「保存配置」。偏好只保存在当前浏览器或桌面端，按项目区分。点「恢复项目默认」回到创建时的风格并跟随系统明暗。
+
+三款风格都以工作台为首页，显示实际服务状态、运行时长和地址。开启 `--logs` 后可查看最近日志。产测项目从工作台点「进入产测」或「查看看板」，也可以直接访问 `/test` 或 `/dashboard`。其他项目的快捷入口根据是否开启 `--terminal` 显示「打开终端」或「应用设置」。`--icon` 指定的图标优先。
+
 ### 交互式配置表单
 
 `xb init` 会在创建前显示一个单屏配置表单，回车即按当前值创建：
 
 ```
   xb init demo — 应用配置
-  ↑↓ 移动 · 空格 勾选/取消 · 选中后直接输入 · 回车 开始创建
+  ↑↓ 移动 · ←→ 切换风格 · 空格 勾选 · 回车 开始创建
   ────────────────────────────────────────────────────────
 ❯ [ ] 应用显示名 : Demo
-  [ ] 端口（后端/前端） : 8000 / 8001
+      界面风格 : ● 精密机匣  ○ 山岚手卷  ○ 数字波场
+  [ ] 端口（后端/前端） : 8000 / 5173
   [ ] 内置终端  ✘  (Web 终端组件)
   [ ] 应用内更新  ✘  (Ubuntu 更新安装走 polkit 免密提权)
   [ ] 日志中心  ✘  (实时查看后端日志，排障刚需)
@@ -99,6 +113,7 @@ xb dev stop
   [ ] 跳过依赖安装  ✘  (离线环境可跳过)
 ```
 
+- 在「界面风格」一行按左右方向键或空格切换。`--ui` 会预选对应风格。
 - `--name/--port/--terminal/--update/--logs/--csv-test/--feishu-auth/--feishu-notify/--feishu-bitable/--icon/--skip-install` 传了的参数
   直接预填进表单并勾上，回车即确认，老用法不受影响
 - 文本行（显示名/端口/图标）勾选时若仍是默认值则自动清空，直接输入即可
@@ -139,7 +154,7 @@ Electron 二进制镜像通过 `ELECTRON_MIRROR` 环境变量注入。
 
 | 命令 | 说明 |
 |------|------|
-| `xb init <name> [--name 显示名] [--port 9000] [--terminal] [--update] [--logs] [--csv-test] [--feishu-auth] [--feishu-notify] [--feishu-bitable] [--icon PATH] [--skip-install]` | 初始化项目 |
+| `xb init <name> [--name 显示名] [--ui 风格] [--port 9000] [--terminal] [--update] [--logs] [--csv-test] [--feishu-auth] [--feishu-notify] [--feishu-bitable] [--icon PATH] [--skip-install]` | 初始化项目 |
 | `xb add <特性> [--dry-run] [--force] [--skip-install] [--no-ai] [--verify] [--no-commit]` | 向已有项目增量添加特性（`logs`/`terminal`/`update`/`csv-test`/`feishu-auth`/`feishu-notify`/`feishu-bitable`） |
 | `xb sync [--dry-run] [--force] [--skip-install] [--no-ai] [--verify] [--no-commit]` | 把老项目的模板/基建升级到当前 xb 版本（特性开关不变） |
 | `xb dev [start\|stop\|status]` | 启动/停止/查看开发环境 |
@@ -206,7 +221,7 @@ xb sync --verify     # 升级后自动启动开发环境验证后端
 
 **原理**：基准取 `.xb/cache/`（上次完整同步后的模板快照）。首次运行或缓存丢失时退回项目的**首个 commit**。
 `xb add` 只更新本次添加功能涉及的文件，首次完整同步前单独保存在 `.xb/added/`。
-如果项目还没有 `frontend/src/router/index.js`，请先运行 `xb sync --dry-run`，确认后用 `xb sync` 升级，再添加日志、终端、产测或飞书登录。原来在 `App.vue` 中手动增加的导航项请迁移到 `frontend/src/router/index.js` 的 `pages`。
+旧版项目先运行 `xb sync --dry-run`，确认后用 `xb sync` 升级，再添加日志、终端、产测或飞书登录。原来在 `App.vue` 中手动增加的导航项请迁移到 `frontend/src/router/index.js` 的 `pages`。没有外观记录的旧项目默认使用精密机匣。
 使用 `--skip-install` 的项目需在项目根目录运行 `uv sync --extra dev`，再在 `frontend/` 运行 `npm install`，重启开发服务后生效。
 如果以前用旧版 `xb add` 后已遇到漏更新，先确认工作区干净，把旧 `.xb/cache/` 移到项目外备份，再用 `xb sync --dry-run` 核对待更新文件，确认后运行 `xb sync`。
 theirs 是当前 xb 按同一特性开关渲染的纯净模板，两者差分就是模板演进增量，

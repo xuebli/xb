@@ -1,0 +1,66 @@
+<script setup>
+import { modes, styles, useAppStore } from '../stores/app'
+import UiIcon from './UiIcon.vue'
+
+const app = useAppStore()
+</script>
+
+<template>
+  <section class="appearance" aria-labelledby="appearance-title">
+    <div class="appearance-title">
+      <h3 id="appearance-title">外观</h3>
+      <button type="button" class="reset" @click="app.resetAppearance">恢复项目默认</button>
+    </div>
+    <div class="choices" role="radiogroup" aria-label="界面风格">
+      <label v-for="(label, key) in styles" :key="key" class="choice" :data-ui="key">
+        <input type="radio" name="ui" v-model="app.ui" :value="key" />
+        <img :src="`/themes/${key}-${app.theme}.webp`" alt="" />
+        <span>{{ label }}<UiIcon v-if="app.ui === key" name="check" :size="17" /></span>
+      </label>
+    </div>
+    <div class="mode-row">
+      <div class="modes" role="radiogroup" aria-label="明暗模式">
+        <label v-for="(label, key) in modes" :key="key">
+          <input type="radio" name="mode" v-model="app.mode" :value="key" />
+          <span>{{ label }}</span>
+        </label>
+      </div>
+      <small role="status">{{ app.storageError ? '浏览器无法保存外观，刷新页面后会恢复默认。' : '即时生效，仅保存在本机。' }}</small>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.appearance { padding: 20px 24px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--border); }
+.appearance-title,.mode-row,.choice span { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+h3 { font-size:1.04rem; color:var(--text-h); margin:0; }
+.reset { color:var(--accent); font-size:14px; cursor:pointer; padding:5px 0; background:none; }
+.reset:hover { text-decoration:underline; }
+.choices { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin:14px 0 18px; }
+label { position:relative; cursor:pointer; }
+input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; z-index:1; }
+label img,label span { pointer-events:none; }
+label:has(input:focus-visible) { outline:2px solid var(--accent); outline-offset:4px; }
+.choice { background:var(--preview); border:1px solid var(--border); border-radius:11px; overflow:hidden; }
+.choice:has(input:checked) { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+.choice img { display:block; width:100%; aspect-ratio:4.25 / 1; min-height:132px; object-fit:contain; transition:transform .22s ease; }
+/* 预览随卡片变宽而增高，山景以日月所在的位置为裁切中心。 */
+.choice[data-ui='landscape'] img { object-fit:cover; object-position:74% 34%; }
+.choice:hover img { transform:scale(1.04); }
+.choice span { font-size:15px; font-weight:600; padding:10px 15px; color:var(--text-h); background:var(--surface); }
+.choice svg { color:var(--accent); }
+.modes { display:flex; background:var(--surface-soft); border-radius:9px; padding:3px; }
+.modes span { display:block; color:var(--text); padding:7px 16px; font-size:14px; border-radius:7px; }
+.modes input:checked + span { background:var(--primary); color:var(--on-primary); font-weight:600; }
+small { color:var(--muted); }
+@media(max-width:680px) {
+  .appearance { padding:15px; }
+  .choices { gap:8px; }
+  .choice img { min-height:76px; }
+  .choice span { padding:9px 0; font-size:13px; justify-content:center; }
+  .choice svg { position:absolute; left:4px; top:4px; background:var(--surface); border-radius:50%; }
+  .modes { width:100%; }
+  .modes label { flex:1; text-align:center; }
+  .modes span { padding-inline:4px; }
+}
+</style>

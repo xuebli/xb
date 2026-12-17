@@ -1,8 +1,9 @@
 import pathlib
 import shutil
 import sys
+from time import monotonic
 import yaml
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from managers import path_manager, get_logger
 from managers.yaml_comments import dump_yaml_with_labels, parse_yaml_labels
@@ -11,6 +12,7 @@ from port_config import parse_ports
 
 router = APIRouter()
 logger = get_logger(__name__)
+_started_at = monotonic()
 
 # 运行平台标识（windows / macos / linux），前端据此隐藏平台无关的配置项
 _PLATFORM = (
@@ -91,6 +93,17 @@ def _save_secret(key: str, value: str) -> None:
             obfuscate_file_plain_secrets(secrets_file)
 
     path_manager.reload_config("secrets.yaml")
+
+
+@router.get('/workspace')
+async def workspace_status(request: Request):
+    """工作台只读当前进程和监听端口，不暴露路径、配置内容或设备凭证。"""
+    server = request.scope.get('server')
+    return {
+        'uptime': int(monotonic() - _started_at),
+        'packaged': path_manager.is_packaged,
+        'port': server[1] if server else path_manager.get_config_value('ports.backend', default=8000),
+    }
 
 
 @router.get("/settings")

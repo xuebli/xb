@@ -1,0 +1,93 @@
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+
+const base = import.meta.env.VITE_API_BASE || ''
+
+// 使用打开页面的主机名。开发时从运行中的后端读取实际端口，打包后使用同一个地址。
+function backendAddress(status) {
+  const url = new URL(base || location.origin, location.origin)
+  if (!base && !status.packaged) url.port = status.port
+  return `${url.href.replace(/\/$/, '')}/api`
+}
+
+export function useWorkspace() {
+  const now = ref(Date.now())
+  const checkedAt = ref(null)
+  const status = ref(null)
+  const latency = ref(null)
+  const error = ref('')
+  const busy = ref(false)
+[% if enable_logs %]
+  const logs = ref([])
+  const logError = ref(false)
+[% endif %]
+  const elapsed = computed(() => {
+    if (!status.value) return '--:--:--'
+    const seconds = status.value.uptime + Math.max(0, Math.floor((now.value - checkedAt.value) / 1000))
+    return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+      .map(n => String(n).padStart(2, '0')).join(':')
+  })
+  const ports = computed(() => [
+    { name: '前端页面', tech: 'Vue 3', icon: 'monitor', address: location.origin },
+    { name: '后端服务', tech: 'FastAPI', icon: 'server',
+      address: status.value ? backendAddress(status.value) : '' },
+  ])
+  let clock, timer, controller
+  let disposed = false
+[% if enable_logs %]
+
+  async function loadLogs(signal) {
+    try {
+      const response = await fetch(`${base}/api/logs/recent?limit=20`, { signal, cache: 'no-store' })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const data = await response.json()
+      logs.value = data.logs.filter(row => row.message.trim() && !/^=+$/.test(row.message.trim())).slice(-4).reverse()
+      logError.value = false
+    } catch {
+      logError.value = true
+    }
+  }
+[% endif %]
+
+  async function check() {
+    if (busy.value || disposed) return
+    clearTimeout(timer)
+    busy.value = true
+    controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 6000)
+    const start = performance.now()
+    try {
+      const response = await fetch(`${base}/api/workspace`, { signal: controller.signal, cache: 'no-store' })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const data = await response.json()
+      if (!Number.isInteger(data.uptime) || !data.port) throw new Error('没有读到运行状态')
+      latency.value = Math.max(1, Math.round(performance.now() - start))
+      checkedAt.value = Date.now()
+      status.value = data
+      error.value = ''
+[% if enable_logs %]
+      await loadLogs(controller.signal)
+[% endif %]
+    } catch {
+      status.value = null
+      latency.value = null
+      error.value = '未连接到后端'
+    } finally {
+      clearTimeout(timeout)
+      busy.value = false
+      if (!disposed) timer = setTimeout(check, 15000)
+    }
+  }
+
+  onMounted(() => {
+    check()
+    clock = setInterval(() => { now.value = Date.now() }, 1000)
+  })
+  onBeforeUnmount(() => {
+    disposed = true
+    clearInterval(clock)
+    clearTimeout(timer)
+    controller?.abort()
+  })
+
+  return { now, checkedAt, elapsed, status, latency, ports, busy, error, check[% if enable_logs %], logs, logError[% endif %] }
+}

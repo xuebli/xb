@@ -11,6 +11,8 @@
 import os
 import sys
 
+from .ui import DEFAULT_UI, UI_STYLES
+
 BOLD = "\x1b[1m"
 DIM = "\x1b[2m"
 CYAN = "\x1b[36m"
@@ -38,6 +40,12 @@ class ConfigForm:
                 "value": str(cli.get("display_name") or package.capitalize()),
                 "default": package.capitalize(),
                 "placeholder": "",
+            },
+            {
+                "key": "ui",
+                "label": "界面风格",
+                "type": "choice",
+                "value": cli.get("ui") or DEFAULT_UI,
             },
             {
                 "key": "port",
@@ -133,6 +141,8 @@ class ConfigForm:
 
     # ---------- 渲染 ----------
     def _port_text(self, row: dict) -> str:
+        if not row["checked"]:
+            return "8000 / 5173"
         val = row["value"]
         if val.isdigit():
             return f"{val} / {int(val) + 1}"
@@ -143,11 +153,18 @@ class ConfigForm:
             sys.stdout.write(f"\x1b[{self.lines_drawn}A\x1b[J")
         out = [
             f"  {BOLD}xb init {self.package} — 应用配置{RESET}",
-            f"  {DIM}↑↓ 移动 · 空格 勾选/取消 · 选中后直接输入 · 回车 开始创建{RESET}",
+            f"  {DIM}↑↓ 移动 · ←→ 切换风格 · 空格 勾选 · 回车 开始创建{RESET}",
             "  " + "─" * 56,
         ]
         for i, r in enumerate(self.rows):
             pointer = f"{CYAN}❯{RESET} " if i == self.cursor else "  "
+            if r["type"] == "choice":
+                choices = "  ".join(
+                    f"{CYAN}{BOLD}● {label}{RESET}" if key == r["value"] else f"○ {label}"
+                    for key, label in UI_STYLES.items()
+                )
+                out.append(f"{pointer}    {r['label']} : {choices}")
+                continue
             box = "[x]" if r["checked"] else "[ ]"
             box = f"{GREEN}{box}{RESET}" if r["checked"] else f"{DIM}{box}{RESET}"
             if r["type"] == "text":
@@ -179,8 +196,17 @@ class ConfigForm:
         self.message = ""
 
     # ---------- 勾选与联动 ----------
+    def cycle_choice(self, step: int) -> None:
+        row = self.rows[self.cursor]
+        if row["type"] == "choice":
+            keys = tuple(UI_STYLES)
+            row["value"] = keys[(keys.index(row["value"]) + step) % len(keys)]
+
     def toggle(self) -> None:
         r = self.rows[self.cursor]
+        if r["type"] == "choice":
+            self.cycle_choice(1)
+            return
         r["checked"] = not r["checked"]
         # 文本行勾选且仍是默认值时清空，等待输入
         if r["type"] == "text" and r["checked"] and r["value"] == r["default"]:
@@ -204,7 +230,7 @@ class ConfigForm:
             ch = msvcrt.getwch()
             if ch in ("\x00", "\xe0"):
                 ch2 = msvcrt.getwch()
-                return {"H": "UP", "P": "DOWN"}.get(ch2, "")
+                return {"H": "UP", "P": "DOWN", "K": "LEFT", "M": "RIGHT"}.get(ch2, "")
             return ch
         try:
             b = sys.stdin.buffer.read(1)
@@ -217,7 +243,7 @@ class ConfigForm:
             b2 = sys.stdin.buffer.read(1)
             if b2 == b"[":
                 b3 = sys.stdin.buffer.read(1)
-                return {b"A": "UP", b"B": "DOWN"}.get(b3, "")
+                return {b"A": "UP", b"B": "DOWN", b"D": "LEFT", b"C": "RIGHT"}.get(b3, "")
             return ""
         if c < 0x80:
             return chr(c)
@@ -262,6 +288,8 @@ class ConfigForm:
                     self.cursor = (self.cursor - 1) % len(self.rows)
                 elif key == "DOWN":
                     self.cursor = (self.cursor + 1) % len(self.rows)
+                elif key in ("LEFT", "RIGHT"):
+                    self.cycle_choice(1 if key == "RIGHT" else -1)
                 elif key == " ":
                     self.toggle()
                 elif key in ("\x7f", "\b"):
@@ -311,15 +339,17 @@ class ConfigForm:
             f"   依赖: {'跳过' if self._row('skip_install')['checked'] else '安装'}"
         )
         port_text = f"{port}/{port + 1}" if port else "8000/5173"
+        ui = self._row("ui")["value"]
         sys.stdout.write(
             f"  {GREEN}✓ 配置确认，开始创建项目 {self.package}{RESET}\n"
             f"  显示名: {display['value'] or display['default']}"
-            f"   端口: {port_text}\n{flags}\n\n"
+            f"   风格: {UI_STYLES[ui]}   端口: {port_text}\n{flags}\n\n"
         )
         sys.stdout.flush()
 
         return {
             "display_name": display["value"] if display["checked"] else None,
+            "ui": ui,
             "port": port,
             "terminal": self._row("terminal")["checked"],
             "update": update,
@@ -338,6 +368,7 @@ def run_config_form(package: str, cli: dict) -> dict:
     if not sys.stdin.isatty():
         return {
             "display_name": cli.get("display_name"),
+            "ui": cli.get("ui") or DEFAULT_UI,
             "port": cli.get("port"),
             "terminal": bool(cli.get("terminal")),
             "update": bool(cli.get("update")),

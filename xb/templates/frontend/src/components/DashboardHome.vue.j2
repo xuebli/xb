@@ -1,44 +1,189 @@
 <script setup>
-import { useRouter } from 'vue-router'
+import { computed, ref, onBeforeUnmount } from 'vue'
+import { useAppStore } from '../stores/app'
+[% if enable_feishu_auth %]
+import { useAuthStore } from '../stores/auth'
+[% endif %]
+import { useWorkspace } from '../composables/useWorkspace'
+import SignalClock from './SignalClock.vue'
+import UiIcon from './UiIcon.vue'
 
-const router = useRouter()
-const displayName = [[ display_name | js_string ]]
+const app = useAppStore()
+[% if enable_feishu_auth %]
+const auth = useAuthStore()
+[% endif %]
+const { now, status, elapsed, checkedAt, latency, ports, busy, error, check[% if enable_logs %], logs, logError[% endif %] } = useWorkspace()
+const date = computed(() => new Date(now.value))
+const weekday = computed(() => date.value.toLocaleDateString('zh-CN', { weekday: 'long' }))
+const today = computed(() => date.value.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }).replaceAll('/', '.'))
+const formatTime = stamp => new Date(stamp).toLocaleTimeString('zh-CN', { hour12: false })
+const state = computed(() => error.value || (status.value ? '服务运行正常' : '正在连接后端…'))
+const environment = computed(() => status.value?.packaged ? '正式环境' : '开发环境')
+const signal = computed(() => app.ui === 'signal')
+const landscape = computed(() => app.ui === 'landscape')
+const greeting = computed(() => {
+  const h = date.value.getHours()
+  const text = h < 6 ? '夜深了' : h < 12 ? '上午好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好'
+[% if enable_feishu_auth %]
+  return `${text}，${auth.user?.name || '欢迎回来'}`
+[% else %]
+  return `${text}，欢迎回来`
+[% endif %]
+})
 
-const stackItems = [
-  { name: 'FastAPI', detail: '后端 API 服务与静态资源入口' },
-  { name: 'Vue 3 + Vite', detail: '前端界面与开发热更新' },
-  { name: 'Vue Router + Pinia', detail: '页面导航与跨页状态共享' },
-  { name: 'Electron', detail: '桌面窗口、打包和本机集成' },
-  { name: 'uv', detail: 'Python 依赖与虚拟环境管理' }
+const copyMessage = ref('')
+let copyTimer
+async function copyPort(port) {
+  clearTimeout(copyTimer)
+  try {
+    await navigator.clipboard.writeText(port.address)
+    copyMessage.value = `已复制${port.name}地址`
+  } catch {
+    copyMessage.value = '浏览器不允许直接复制，请选中地址后手动复制。'
+  }
+  copyTimer = setTimeout(() => { copyMessage.value = '' }, 3000)
+}
+onBeforeUnmount(() => clearTimeout(copyTimer))
+
+[% if enable_logs %]
+const sources = {
+  __main__: '应用服务', main: '应用服务', settings: '应用设置', config: '配置管理', terminal: '终端会话',
+  updater: '版本更新', runner: '产测执行', test_control: '产测控制', report: '测试报告',
+}
+const activity = computed(() => logs.value.map(log => {
+  const source = log.source.split(':')[0]
+  const moduleName = source.split('.').pop()
+  return {
+    id: log.seq, title: sources[moduleName] || moduleName,
+    icon: moduleName === 'settings' ? 'settings' : 'pulse',
+    detail: log.message, time: formatTime(log.ts * 1000), level: log.level, source: log.source,
+  }
+}))
+[% else %]
+// 未启用日志中心时展示项目实际使用的组件，不填演示日志。
+const activity = [
+  { id: 'api', title: 'FastAPI', icon: 'server', detail: '提供后端接口和静态资源' },
+  { id: 'ui', title: 'Vue 3 + Vite', icon: 'monitor', detail: '构建前端页面，开发时支持热更新' },
+  { id: 'state', title: 'Vue Router + Pinia', icon: 'board', detail: '管理页面导航和跨页共享状态' },
+  { id: 'desktop', title: 'Electron', icon: 'cube', detail: '提供桌面窗口和系统集成' },
 ]
-
+[% endif %]
 </script>
 
 <template>
-  <section class="intro-shell">
-    <div class="intro-copy">
-      <div class="eyebrow">{{ displayName }}</div>
-      <h2>桌面应用项目骨架</h2>
-      <p>
-        这是一个基于 FastAPI、Vue 3、Vite 和 Electron 的桌面应用模板，
-        已包含后端服务、前端界面、配置文件、开发脚本和打包流程。
-      </p>
-      <div class="intro-actions">
-        <button class="primary-action" @click="router.push({ name: 'settingsView' })">前往配置中心</button>
+  <div class="home" :class="{ offline: error }">
+    <header v-if="!landscape" class="page-title">
+      <h2>工作台</h2>
+      <span v-if="!signal" class="date"><UiIcon name="day" :size="16" />{{ today }}　{{ weekday }}</span>
+      <div v-else class="actions">
+[% if enable_csv_test %]
+        <RouterLink class="secondary" to="/dashboard"><UiIcon name="board" :size="17" />查看看板</RouterLink>
+        <RouterLink class="primary" to="/test"><UiIcon name="pulse" />进入产测</RouterLink>
+[% elif enable_terminal %]
+        <RouterLink class="primary" to="/terminal"><UiIcon name="command" />打开终端</RouterLink>
+[% else %]
+        <RouterLink class="primary" to="/settings"><UiIcon name="settings" />应用设置</RouterLink>
+[% endif %]
       </div>
-    </div>
+    </header>
 
-    <div class="intro-panel">
-      <div class="panel-heading">
-        <span class="panel-kicker">Stack</span>
-        <h3>技术栈</h3>
-      </div>
-      <div class="stack-list">
-        <div v-for="item in stackItems" :key="item.name" class="stack-row">
-          <strong>{{ item.name }}</strong>
-          <span>{{ item.detail }}</span>
+    <div class="overview">
+      <section class="instrument">
+        <div class="reading">
+          <template v-if="landscape">
+            <div class="date">{{ date.toLocaleDateString('zh-CN', { dateStyle:'long' }) }}<i />{{ weekday }}</div>
+            <h2 :title="greeting">{{ greeting }}<span>。</span></h2>
+          </template>
+          <div class="summary">
+            <div class="state" role="status"><span class="led"></span>{{ state }}</div>
+            <button v-if="error" class="retry" :disabled="busy" @click="check">重新连接</button>
+            <div v-else-if="signal" class="meta"><i />连续运行时长</div>
+            <div v-else class="meta">
+              <i v-if="landscape" /><UiIcon v-else name="clock" :size="17" />
+              已连续运行 <time>{{ elapsed }}</time>
+              <template v-if="!landscape && status"><i />{{ environment }}</template>
+            </div>
+          </div>
+          <SignalClock v-if="signal" :value="elapsed" />
         </div>
-      </div>
+
+        <div v-if="!signal" class="actions">
+[% if enable_csv_test %]
+          <RouterLink class="primary" to="/test"><UiIcon name="pulse" />进入产测<UiIcon v-if="landscape" name="arrow" /></RouterLink>
+          <RouterLink class="secondary" to="/dashboard"><UiIcon name="board" :size="17" />查看看板</RouterLink>
+[% elif enable_terminal %]
+          <RouterLink class="primary" to="/terminal"><UiIcon :name="landscape ? 'terminal' : 'command'" />打开终端<UiIcon v-if="landscape" name="arrow" /></RouterLink>
+          <RouterLink v-if="!landscape" class="secondary" to="/settings"><UiIcon name="settings" />应用设置</RouterLink>
+[% else %]
+          <RouterLink class="primary" to="/settings"><UiIcon name="settings" />应用设置<UiIcon v-if="landscape" name="arrow" /></RouterLink>
+[% endif %]
+        </div>
+
+        <div class="art" aria-hidden="true">
+          <img :src="`/themes/${app.ui}-${app.theme}.webp`" alt="" fetchpriority="high" />
+          <template v-if="app.ui === 'precision'">
+            <svg class="annotations" viewBox="0 0 682 410" fill="none">
+              <path d="M57 85.5H176L220 129.5 M483 252L535 304H628" stroke="currentColor" />
+              <g stroke="var(--surface)" stroke-width="1.8" fill="var(--primary)">
+                <circle r="4.3" cx="220" cy="129.5"/><circle r="4.3" cx="483" cy="252"/>
+              </g>
+              <g class="notes" fill="var(--text-h)"><text x="57" y="74">01 · Vue 3</text><text x="534" y="293">02 · FastAPI</text></g>
+            </svg>
+            <div class="ruler"><s v-for="n in 65" :key="n" /></div>
+          </template>
+          <div v-else-if="signal" class="ruler"><s v-for="n in 120" :key="n" /></div>
+        </div>
+        <template v-if="signal && status">
+          <div class="latency"><UiIcon name="radio" :size="18" />服务响应 <b>{{ latency }} ms</b></div>
+          <time class="last">{{ formatTime(checkedAt) }}</time>
+        </template>
+      </section>
+
+      <section class="ports" aria-label="服务地址">
+        <div v-if="landscape" class="title"><h3>服务地址</h3><UiIcon name="server" /></div>
+        <div v-for="port in ports" class="port" :key="port.icon">
+          <UiIcon :name="port.icon" /><strong>{{ port.name }}</strong><small v-if="app.ui !== 'precision'">{{ port.tech }}</small>
+          <code :title="port.address">{{ port.address || '—' }}</code>
+          <button :disabled="!port.address" :aria-label="`复制${port.name}地址`" :title="`复制 ${port.address}`" @click="copyPort(port)"><UiIcon name="copy" :size="16" /></button>
+        </div>
+        <RouterLink v-if="landscape" class="manage" to="/settings">管理端口 <UiIcon name="arrow" :size="17" /></RouterLink>
+        <p v-if="copyMessage" role="status" class="copy-note">{{ copyMessage }}</p>
+      </section>
+
+      <section class="activity">
+        <div class="title">
+[% if enable_logs %]
+          <h3>最近日志</h3>
+          <RouterLink to="/logs">查看全部 <UiIcon name="arrow" :size="17" /></RouterLink>
+[% else %]
+          <h3>项目组件</h3>
+          <RouterLink to="/settings">应用设置 <UiIcon name="arrow" :size="17" /></RouterLink>
+[% endif %]
+        </div>
+[% if enable_logs %]
+        <p v-if="logError || error" class="hint">没能更新日志。请检查服务，或进入日志页重试。</p>
+        <p v-else-if="!activity.length" class="hint">{{ busy ? '正在读取日志…' : '还没有日志，最新的四条记录会显示在这里。' }}</p>
+[% endif %]
+        <div v-for="(row, index) in activity" :key="row.id" class="entry" :title="row.source">
+          <span v-if="app.ui === 'precision'" class="index">{{ String(index + 1).padStart(2, '0') }}</span>
+[% if enable_logs %]
+          <time>{{ row.time }}</time>
+[% endif %]
+          <span v-if="!signal" class="event-icon"><UiIcon :name="row.icon" :size="17" /></span>
+          <strong>{{ row.title }}</strong>
+          <span class="message" :title="row.detail">{{ row.detail }}</span>
+[% if enable_logs %]
+          <span v-if="!landscape" class="level" :class="row.level">{{ row.level }}</span>
+[% endif %]
+        </div>
+      </section>
     </div>
-  </section>
+    <footer v-if="app.ui !== 'precision'">
+      <span v-if="status"><UiIcon name="cube" :size="16" />{{ environment }}</span>
+      <span v-if="landscape && checkedAt"><UiIcon name="clock" :size="15" />上次检查 {{ formatTime(checkedAt) }}</span>
+      <span v-else>{{ today }}　{{ weekday }}</span>
+    </footer>
+  </div>
 </template>
+
+<style scoped src="./workspace.css"></style>

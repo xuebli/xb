@@ -11,6 +11,8 @@ from typing import Any, Dict
 
 from jinja2 import Environment, PackageLoader, select_autoescape
 
+from .ui import DEFAULT_UI, UI_STYLES
+
 
 class TemplateEngine:
     def __init__(self):
@@ -47,7 +49,13 @@ class TemplateEngine:
         enable_feishu_notify: bool = False,
         enable_feishu_bitable: bool = False,
         icon_path: Path | None = None,
+        ui: str | None = None,
+        custom_icon: bool = False,
     ):
+        if ui is None:
+            ui = DEFAULT_UI
+        if ui not in UI_STYLES:
+            raise ValueError(f"未知界面风格 {ui!r}，请选择 {'、'.join(UI_STYLES)}。")
         target_dir.mkdir(parents=True, exist_ok=True)
 
         # 显示名只用于窗口标题、README 等 UI 文案；包名/安装路径等技术标识
@@ -61,17 +69,18 @@ class TemplateEngine:
         # 后端最大 65534：前端取 +1 后仍不能超过 65535。
         if backend_port is not None and not 1 <= backend_port <= 65534:
             raise ValueError("后端端口必须在 1-65534 之间（前端端口会自动 +1）")
-        # 图标：未指定时用模板自带默认图标（紫青渐变 >_ 终端符），保证所有项目
-        # 都有 favicon/窗口图标/安装包图标，不再退回 Electron 默认图标
+        # 同步时不需要原图路径，由清单标记是否沿用自定义图标。
+        custom_icon = custom_icon or icon_path is not None
         if icon_path is None:
-            icon_path = (
-                Path(__file__).resolve().parent.parent / "templates" / "assets" / "app-icon.png"
-            )
+            icon_path = Path(__file__).resolve().parents[1] / "templates/assets" / f"{ui}.png"
         context = {
             "package_name": package_name,
             "package_name_upper": package_name.upper(),
             "package_name_capitalized": package_name.capitalize(),
             "display_name": safe_display_name,
+            "ui": ui,
+            "ui_styles": UI_STYLES,
+            "custom_icon": custom_icon,
             "backend_port": backend_port if backend_port else 8000,
             "frontend_port": (backend_port + 1) if backend_port else 5173,
             "enable_terminal": enable_terminal,
@@ -330,21 +339,21 @@ class TemplateEngine:
         public_dir = frontend_dir / "public"
         public_dir.mkdir(exist_ok=True)
         self._copy_app_icon(public_dir / "app-icon.png", context)
+        artwork = Path(__file__).resolve().parents[1] / "templates/assets/themes"
+        shutil.copytree(artwork, public_dir / "themes", dirs_exist_ok=True)
 
         self._render_template("frontend/src/main.js.j2", src_dir / "main.js", context)
         self._render_template("frontend/src/App.vue.j2", src_dir / "App.vue", context)
         self._render_template("frontend/src/style.css.j2", src_dir / "style.css", context)
-        for module in ("router/index.js", "stores/app.js", "services/websocket.js"):
+        for module in (
+            "router/index.js", "stores/app.js", "services/websocket.js",
+            "components/UiIcon.vue", "components/AppMark.vue", "components/AppearancePicker.vue",
+            "components/DashboardHome.vue", "components/SignalClock.vue",
+            "components/workspace.css", "composables/useWorkspace.js",
+        ):
             (src_dir / module).parent.mkdir(exist_ok=True)
             self._render_template(f"frontend/src/{module}.j2", src_dir / module, context)
 
-        # csv-test 项目没有首页（看板即首页），DashboardHome 不生成
-        if not context["enable_csv_test"]:
-            self._render_template(
-                "frontend/src/components/DashboardHome.vue.j2",
-                components_dir / "DashboardHome.vue",
-                context,
-            )
         self._render_template(
             "frontend/src/components/ThemeToggle.vue.j2",
             components_dir / "ThemeToggle.vue",

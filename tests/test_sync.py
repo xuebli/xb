@@ -71,6 +71,26 @@ def _compute(project, theirs_files: dict[str, str], tmp_path, base_is_template=T
 # ---------------------------------------------------------------- 真实模板：无演进 noop
 
 
+def test_add_sync_preserve_inferred_style_and_custom_icon(tmp_path):
+    from PIL import Image
+
+    icon = tmp_path / 'company.png'
+    Image.new('RGBA', (32, 32), '#5e2480').save(icon)
+    project = _make_project(tmp_path, with_manifest=False, ui='landscape', icon_path=icon)
+    image = project / 'frontend/public/app-icon.png'
+    original = image.read_bytes()
+    icon.unlink()
+    assert not _add(project, 'logs').conflicts
+    assert load_manifest(project)['ui'] == 'landscape'
+    assert load_manifest(project)['custom_icon'] is True
+    _git(project, 'add', '.')
+    _git(project, 'commit', '-q', '-m', 'enable logs')
+    result = _sync(project)
+    assert not result.conflicts and not result.merged_clean
+    assert image.read_bytes() == original
+    assert 'data-ui="landscape" data-custom-icon' in (project / 'frontend/index.html').read_text(encoding='utf-8')
+
+
 def test_sync_noop_when_template_unchanged(tmp_path):
     """首个 commit 就是当前模板渲染结果时，sync 无事发生。"""
     project = _make_project(tmp_path)
@@ -123,6 +143,33 @@ def test_add_keeps_pending_template_upgrade(tmp_path, previous_sync):
     assert (project / 'backend/api/logs.py').is_file()
     repeat = _sync(project, dry_run=True, force=True)
     assert not (repeat.added or repeat.merged_clean or repeat.conflicts or repeat.deleted)
+
+
+def test_sync_restores_workspace_to_dashboard_only_csv_project(tmp_path):
+    """旧产测项目没有工作台。升级应补齐文件、恢复默认路由，保留原产测入口。"""
+    project = _make_project(tmp_path, commit=False, enable_csv_test=True, with_manifest=False, ui='landscape')
+    src = project / 'frontend/src'
+    routes = src / 'router/index.js'
+    current_routes = routes.read_text(encoding='utf-8')
+    start = current_routes.index("  { path: '/',")
+    end = current_routes.index("  { path: '/dashboard',")
+    routes.write_text(current_routes[:start] + current_routes[end:], encoding='utf-8')
+    missing = ['components/DashboardHome.vue', 'components/SignalClock.vue',
+               'components/workspace.css', 'composables/useWorkspace.js']
+    for path in missing:
+        (src / path).unlink()
+    _git(project, 'init', '-q')
+    _git(project, 'add', '.')
+    _git(project, 'commit', '-q', '-m', 'csv without workspace')
+
+    preview = _sync(project, dry_run=True)
+    assert all(f'frontend/src/{path}' in preview.added for path in missing)
+    assert not (src / missing[0]).exists()
+    result = _sync(project)
+    assert not result.conflicts
+    assert all((src / path).is_file() for path in missing)
+    assert routes.read_text(encoding='utf-8') == current_routes
+    assert load_manifest(project)['ui'] == 'landscape'
 
 
 def test_sync_preserves_user_code_when_template_unchanged(tmp_path):

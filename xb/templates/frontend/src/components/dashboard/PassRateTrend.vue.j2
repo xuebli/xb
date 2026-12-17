@@ -108,12 +108,13 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
 </template>
 
 <style scoped>
-.history-axis { display:grid; grid-template-columns:2.3rem minmax(0,1fr); gap:.35rem .6rem; }
+.history-axis { display:grid; grid-template-columns:2.3rem minmax(0,1fr); gap:.35rem .6rem; --plot-inset:14px; }
 .history-ticks,.history-dates { display:flex; justify-content:space-between; color:var(--plot-muted); font:.71rem/1.1 var(--mono); }
 .history-ticks { flex-direction:column; align-items:flex-end; }
 .history-dates { grid-column:2; }
 .history-dates.single { justify-content:center; }
-.history-area { position:relative; min-width:0; height:5.6rem; margin:5px 6px; }
+/* 两端预留拖动手柄的点击范围，走势图与缩略导航保持同宽。 */
+.history-area { position:relative; min-width:0; height:5.6rem; margin:5px var(--plot-inset); }
 .history-plot { display:block; width:100%; height:100%; overflow:visible; cursor:crosshair; touch-action:pan-y; }
 .point-tip { --tip-width:min(12rem, 100%); position:absolute; z-index:1; width:var(--tip-width);
   left:clamp(0px, calc(var(--tip-x) - var(--tip-width) / 2), calc(100% - var(--tip-width))); top:var(--tip-y);
@@ -136,7 +137,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
 .range-tools button { border:1px solid var(--plot-rule); background:var(--plot-surface); border-radius:.3rem; color:var(--plot-accent); padding:.18rem .5rem; min-width:1.7rem; font:inherit; cursor:pointer; }
 .range-tools button:not(:disabled):hover { background:var(--plot-wash); }
 .range-tools button:disabled { opacity:.45; cursor:default; }
-.range-track { grid-column:2; position:relative; height:1.65rem; margin:.15rem 6px 0; background:var(--plot-fine); border:1px solid var(--plot-rule); border-radius:3px; touch-action:none; user-select:none; cursor:pointer; }
+.range-track { grid-column:2; position:relative; height:1.65rem; margin:.15rem var(--plot-inset) 0; background:var(--plot-fine); border:1px solid var(--plot-rule); border-radius:3px; touch-action:none; user-select:none; cursor:pointer; }
 .range-track svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
 .range-track polyline { fill:none; stroke:var(--plot-bar); stroke-width:1.5; }
 .range-track button { position:absolute; top:0; bottom:0; margin:0; padding:0; }
