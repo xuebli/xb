@@ -27,7 +27,8 @@ if os.name != "nt":
 
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 
-from api import is_local_client, is_local_origin
+from api import is_local_client
+from api.ws import socket_session
 from managers import get_logger
 
 router = APIRouter()
@@ -43,28 +44,12 @@ async def terminal_mode(request: Request):
 @router.websocket("/terminal/ws")
 async def terminal_ws(websocket: WebSocket):
     """终端 WebSocket：origin 白名单防跨站劫持，首帧声明连接模式。"""
-    if not is_local_origin(websocket.headers.get("origin")):
-        await websocket.close(code=1008, reason="仅允许本机应用页面连接终端")
-        return
-[% if enable_feishu_auth %]
-    from services.auth import COOKIE_NAME, feishu_auth
-    token = websocket.cookies.get(COOKIE_NAME, "")
-    if feishu_auth.required and not feishu_auth.get_user(token):
-        await websocket.close(code=1008, reason="请先登录，再打开终端")
-        return
-    feishu_auth.register_ws(token, websocket)
-    try:
-        await _serve_terminal(websocket)
-    finally:
-        feishu_auth.unregister_ws(token, websocket)
-[% else %]
-    await _serve_terminal(websocket)
-[% endif %]
+    async with socket_session(websocket) as connected:
+        if connected:
+            await _serve_terminal(websocket)
 
 
 async def _serve_terminal(websocket: WebSocket):
-    await websocket.accept()
-
     # 首帧声明连接模式（凭证不放 URL，避免进日志/历史）
     try:
         raw = await asyncio.wait_for(websocket.receive_text(), timeout=10)

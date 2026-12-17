@@ -1,6 +1,8 @@
 <script setup>
 /** CSV 测试引擎主页：一键测试、分组进度、日志、人工确认、历史报告 */
-import { computed, onBeforeUnmount, onMounted, ref[% if enable_feishu_notify or enable_feishu_bitable %], watch[% endif %] } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
+import { useFactoryTestStore } from '../stores/factoryTest'
 import CsvEditor from '../components/factory_test/CsvEditor.vue'
 import ManualConfirmBanner from '../components/factory_test/ManualConfirmBanner.vue'
 import TestGroupTable from '../components/factory_test/TestGroupTable.vue'
@@ -8,7 +10,15 @@ import TestLogPanel from '../components/factory_test/TestLogPanel.vue'
 import { factoryTestApi } from '../services/factoryTestApi'
 
 const sn = ref('')
-const session = ref(null)
+const factory = useFactoryTestStore()
+const { session, connection, problem, isActive, isFinished, saveFailed } = storeToRefs(factory)
+const connectionText = computed(() => ({
+  connected: '实时更新', connecting: '正在连接…', reconnecting: '正在重连…',
+  polling: '定时更新，正在恢复实时连接', closed: '连接已关闭',
+})[connection.value])
+watch(session, current => {
+  if (current && (isActive.value || saveFailed.value)) sn.value = current.sn
+})
 // 飞书群通知开关（[% if enable_feishu_notify or enable_feishu_bitable %]勾选才发，记住上次选择[% endif %]）
 [% if enable_feishu_notify or enable_feishu_bitable %]
 const notifyFeishu = ref(localStorage.getItem('factory-test-notify') === '1')
@@ -17,15 +27,9 @@ watch(notifyFeishu, (v) => localStorage.setItem('factory-test-notify', v ? '1' :
 const loading = ref(false)
 const startingManual = ref(false)
 const csvEditorRef = ref(null)
-let pollTimer = null
-let pollController = null
-let pollGeneration = 0
 let unmounted = false
 
-const isActive = computed(() => ['running', 'paused', 'stopping'].includes(session.value?.status))
 const isPaused = computed(() => session.value?.status === 'paused')
-const isFinished = computed(() => ['passed', 'failed', 'stopped'].includes(session.value?.status))
-const saveFailed = computed(() => session.value?.archive_status === 'failed')
 const selectedCount = computed(() => session.value?.items.filter(item => item.standalone).length || 0)
 
 const currentManualItem = computed(() => {
@@ -55,9 +59,8 @@ async function toggleStandalone(item) {
   item.standalone = newValue
 
   try {
-    const saved = await factoryTestApi.updateItemStandalone(item.id, newValue, session.value.revision)
-    if (isFinished.value) await loadPlanPreview()
-    else session.value.revision = saved.revision
+    await factoryTestApi.updateItemStandalone(item.id, newValue, session.value.revision)
+    await reloadSession()
   } catch (e) {
     item.standalone = oldValue
     alert(`没能保存勾选项：${e.message}`)
@@ -93,8 +96,7 @@ async function startTest() {
   try {
     const current = await factoryTestApi.run(sn.value.trim(), session.value.revision[% if enable_feishu_notify or enable_feishu_bitable %], notifyFeishu.value[% endif %])
     if (unmounted) return
-    session.value = current
-    startPolling()
+    factory.apply(current)
   } catch (e) {
     alert(`启动测试失败: ${e.message}`)
     if (e.status === 409) await reloadSession()
@@ -108,7 +110,8 @@ async function retryReport() {
   if (loading.value || !saveFailed.value) return
   loading.value = true
   try {
-    session.value = await factoryTestApi.retryReport(session.value)
+    const current = await factoryTestApi.retryReport(session.value)
+    if (!unmounted) factory.apply(current)
   } catch (e) {
     alert(`没能确认报告是否保存成功：${e.message}`)
     if (e.status === 409) await reloadSession()
@@ -119,7 +122,8 @@ async function retryReport() {
 
 async function stopTest() {
   try {
-    session.value = await factoryTestApi.stop(session.value)
+    const current = await factoryTestApi.stop(session.value)
+    if (!unmounted) factory.apply(current)
   } catch (e) {
     alert(`停止失败: ${e.message}`)
     console.error(e)
@@ -129,99 +133,31 @@ async function stopTest() {
 async function manualAction(action) {
   if (startingManual.value || !currentManualItem.value) return
   startingManual.value = true
-  stopPolling()
   try {
-    session.value = await action(session.value, currentManualItem.value)
+    const current = await action(session.value, currentManualItem.value)
+    if (!unmounted) factory.apply(current)
   } catch (e) {
     alert(e.message)
+    if (e.status === 409) await reloadSession()
   } finally {
     startingManual.value = false
-    if (!unmounted) startPolling()
   }
 }
 
-async function poll(generation) {
-  if (unmounted || generation !== pollGeneration) return
-  const controller = new AbortController()
-  pollController = controller
-  try {
-    const current = await factoryTestApi.getCurrentSession({ signal: controller.signal })
-    // 新测试会话或停止轮询后，旧响应不能再覆盖当前状态。
-    if (unmounted || generation !== pollGeneration) return
-    session.value = current
-    if (isFinished.value) {
-      stopPolling()
-      return
-    }
-  } catch (e) {
-    if (e.name === 'AbortError') return
-    console.error(e)
-  } finally {
-    if (pollController === controller) pollController = null
-  }
-  // 串行轮询：上一次请求完成后才安排下一次，慢请求不会叠加。
-  if (!unmounted && generation === pollGeneration) {
-    pollTimer = setTimeout(() => poll(generation), 500)
-  }
-}
-
-function startPolling() {
-  stopPolling()
-  void poll(pollGeneration)
-}
-
-function stopPolling() {
-  pollGeneration += 1
-  if (pollTimer) clearTimeout(pollTimer)
-  pollTimer = null
-  pollController?.abort()
-  pollController = null
-}
-
-async function loadPlanPreview() {
-  const plan = await factoryTestApi.getPlan()
-  if (unmounted) return
-  session.value = {
-    status: 'ready',
-    revision: plan.revision,
-    plan_total: plan.total_items,
-    summary: { total: plan.total_items, passed: 0, failed: 0, pending: plan.total_items, skipped: 0 },
-    items: plan.items,
-    logs: [],
-  }
-}
-
-async function onCsvSaved() {
-  try {
-    if (!isActive.value) await loadPlanPreview()
-  } catch (e) {
-    console.error(e)
-  }
-}
-
-async function reloadSession(showLast = false) {
+async function reloadSession() {
   try {
     const current = await factoryTestApi.getCurrentSession()
-    if (unmounted) return
-    if (current && current.status !== 'ready' && (showLast || current.archive_status === 'failed' ||
-        ['running', 'paused', 'stopping'].includes(current.status))) {
-      session.value = current
-      if (isActive.value || saveFailed.value) sn.value = current.sn
-      if (['running', 'paused', 'stopping'].includes(current.status)) startPolling()
-    } else {
-      await loadPlanPreview()
-    }
+    if (!unmounted) factory.apply(current)
   } catch (e) {
-    alert(`加载测试计划失败: ${e.message}`)
-    console.error(e)
+    if (!unmounted) problem.value = `没能读取当前测试：${e.message}`
   }
 }
 
-onMounted(() => reloadSession(true))
+onMounted(() => factory.observe())
 
 onBeforeUnmount(() => {
   unmounted = true
-  stopPolling()
+  factory.disconnect()
 })
 </script>
 
@@ -240,15 +176,17 @@ onBeforeUnmount(() => {
         飞书通知
       </label>
 [% endif %]
-      <button class="btn btn-start" :disabled="!session || isActive || loading || saveFailed" @click="startTest">
+      <button class="btn btn-start" :disabled="!session || isActive || loading || saveFailed || !!problem" @click="startTest">
         ▶ 开始测试
       </button>
       <button class="btn btn-stop" :disabled="!isActive" @click="stopTest">⏹ 停止</button>
       <button class="btn btn-plain" :disabled="isActive || saveFailed || loading" @click="csvEditorRef?.open()">📝 编辑测试项</button>
+      <span class="connection-state" role="status">{{ connectionText }}</span>
       <span class="summary-text">{{ summaryText }}</span>
     </div>
 
-    <CsvEditor ref="csvEditorRef" @saved="onCsvSaved" />
+    <p v-if="problem" class="selection-note" role="alert">{{ problem }}</p>
+    <CsvEditor ref="csvEditorRef" @saved="reloadSession" />
 
     <div v-if="selectedCount" class="selection-note">
       单独测试：清单共 {{ session.plan_total }} 项，本轮只测勾选的 {{ selectedCount }} 项。取消全部勾选即可恢复完整测试。
@@ -346,6 +284,7 @@ onBeforeUnmount(() => {
 .btn-plain:not(:disabled):hover { border-color: var(--border-strong); }
 .btn:not(.btn-plain):not(:disabled):hover { filter: brightness(1.1); }
 
+.connection-state { font-size: 13px; color: var(--text); }
 .summary-text {
   margin-left: auto;
   font-size: 14px;

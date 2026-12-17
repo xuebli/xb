@@ -7,7 +7,8 @@
 ## 核心特性
 
 - 一键初始化完整项目结构（`xb init demo`）
-- UV + FastAPI + Vue3 + Electron 开箱即用
+- UV + FastAPI + Vue 3 + Vue Router + Pinia + Electron 开箱即用
+- 页面按需加载，支持刷新、前进、后退和直接打开页面地址。通用 WebSocket 模块支持订阅、超时、心跳和重连。
 - 自动安装前端和 Electron 依赖（`npm install`，内置国内镜像源）
 - 自动 `git init` 并提交首个 commit（含 lock 文件）
 - 自动生成 `AGENTS.md`（AI 编码助手协作约定）
@@ -205,7 +206,8 @@ xb sync --verify     # 升级后自动启动开发环境验证后端
 
 **原理**：基准取 `.xb/cache/`（上次完整同步后的模板快照）。首次运行或缓存丢失时退回项目的**首个 commit**。
 `xb add` 只更新本次添加功能涉及的文件，首次完整同步前单独保存在 `.xb/added/`。
-因此，老项目可以先添加功能，再用 `xb sync` 补齐其余模板升级。
+如果项目还没有 `frontend/src/router/index.js`，请先运行 `xb sync --dry-run`，确认后用 `xb sync` 升级，再添加日志、终端、产测或飞书登录。原来在 `App.vue` 中手动增加的导航项请迁移到 `frontend/src/router/index.js` 的 `pages`。
+使用 `--skip-install` 的项目需在项目根目录运行 `uv sync --extra dev`，再在 `frontend/` 运行 `npm install`，重启开发服务后生效。
 如果以前用旧版 `xb add` 后已遇到漏更新，先确认工作区干净，把旧 `.xb/cache/` 移到项目外备份，再用 `xb sync --dry-run` 核对待更新文件，确认后运行 `xb sync`。
 theirs 是当前 xb 按同一特性开关渲染的纯净模板，两者差分就是模板演进增量，
 再与你当前代码三方合并：

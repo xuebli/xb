@@ -5,9 +5,8 @@
  * 切换页面时组件可以隐藏甚至卸载，但 WebSocket 与已输出内容留在这里，
  * 恢复显示时把缓冲重放回终端即可，会话不中断。
  */
-import { ref } from 'vue'
-
-const API_BASE = import.meta.env.VITE_API_BASE || ''
+import { markRaw, ref } from 'vue'
+import { createSocket } from '../services/websocket'
 
 // 隐藏期间仍会持续收到 pty 输出，需限制缓冲避免无上限增长
 const MAX_BUFFER = 200_000
@@ -17,53 +16,42 @@ let seq = 0
 export const sessions = ref([])
 export const activeId = ref(null)
 
-function wsUrl() {
-  const base = API_BASE.replace(/^https?:\/\//, '') || location.host
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${proto}//${base}/api/terminal/ws`
-}
-
-function connect(session) {
-  session.status = 'connecting'
-  const ws = new WebSocket(wsUrl())
+function connect(session, password = '') {
+  // 终端是原始数据流。不能把心跳发给 shell，也不能在断线后自动重复输入。
+  const ws = markRaw(createSocket('/api/terminal/ws', { reconnect: false }))
   session.ws = ws
-
-  ws.onopen = () => {
+  ws.on('status', status => { session.status = status })
+  ws.on('open', () => {
     // 首帧声明连接模式（凭证不经 URL，避免进日志/历史）
     if (session.mode === 'ssh') {
-      ws.send(JSON.stringify({
+      ws.sendJson({
         type: 'connect',
         mode: 'ssh',
         host: session.host,
         username: session.username,
-        password: session.password,
-      }))
-      // SSH 密码只用一次，送出后立刻从会话对象里清掉
-      session.password = ''
+        password,
+      })
+      password = ''
     } else {
-      ws.send(JSON.stringify({ type: 'connect', mode: 'local' }))
+      ws.sendJson({ type: 'connect', mode: 'local' })
     }
-    session.status = 'connected'
     session.onReady?.()
-  }
+  })
 
-  ws.onmessage = (e) => {
-    session.buffer += e.data
+  ws.on('message', data => {
+    session.buffer += data
     if (session.buffer.length > MAX_BUFFER) {
       session.buffer = session.buffer.slice(-MAX_BUFFER)
     }
     // 已挂载的终端直接写入；未挂载时只进缓冲，等 attach 时重放
-    session.sink?.(e.data)
-  }
+    session.sink?.(data)
+  })
 
-  ws.onclose = () => {
-    session.status = 'closed'
+  ws.on('close', () => {
+    password = ''
     session.ws = null
-  }
-
-  ws.onerror = () => {
-    session.status = 'error'
-  }
+  })
+  ws.connect()
 }
 
 export function createSession(mode = 'local', ssh = null) {
@@ -75,7 +63,6 @@ export function createSession(mode = 'local', ssh = null) {
     mode: isSsh ? 'ssh' : 'local',
     host: ssh?.host || '',
     username: ssh?.username || '',
-    password: ssh?.password || '',
     buffer: '',
     status: 'idle',
     ws: null,
@@ -85,7 +72,7 @@ export function createSession(mode = 'local', ssh = null) {
   // 必须取 push 之后的响应式代理：直接持有原始对象改属性不会触发视图更新
   const session = sessions.value[sessions.value.length - 1]
   activeId.value = session.id
-  connect(session)
+  connect(session, ssh?.password)
   return session
 }
 
@@ -103,27 +90,23 @@ export function closeSession(id) {
   }
 }
 
-export function reconnectSession(id) {
+export function reconnectSession(id, password = '') {
   const session = sessions.value.find((s) => s.id === id)
   if (!session || session.ws) return
   session.buffer = ''
-  connect(session)
+  connect(session, password)
 }
 
 export function sendInput(id, data) {
   const session = sessions.value.find((s) => s.id === id)
-  if (session?.ws?.readyState === WebSocket.OPEN) {
-    session.ws.send(data)
-  }
+  session?.ws?.send(data)
 }
 
 /** 终端组件挂载时接管输出；返回已积累的缓冲用于重放 */
 /** 把终端行列数同步给 pty，否则全屏 TUI 会按后端默认尺寸绘制而留白 */
 export function sendResize(id, cols, rows) {
   const session = sessions.value.find((s) => s.id === id)
-  if (session?.ws?.readyState === WebSocket.OPEN) {
-    session.ws.send(JSON.stringify({ type: 'resize', cols, rows }))
-  }
+  session?.ws?.sendJson({ type: 'resize', cols, rows })
 }
 
 export function attachSink(id, sink) {

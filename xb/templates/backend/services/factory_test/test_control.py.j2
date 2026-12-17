@@ -1,5 +1,7 @@
 """托管当前测试任务：后台线程执行 + 暂停/继续/停止控制。"""
+import asyncio
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime
 from threading import RLock
@@ -19,6 +21,39 @@ class TestControlService:
         self._future: Future | None = None
         self._session: TestSession | None = None
         self._notify = False
+        self._progress_seq = 0
+        self._listeners = {}
+
+    @contextmanager
+    def watch_progress(self):
+        """每个订阅方只保留一个待更新标志，慢连接不会积压整轮的日志副本。"""
+        changed = asyncio.Event()
+        with self._lock:
+            self._listeners[changed] = asyncio.get_running_loop()
+            changed.set()  # 新连和重连都先发当前状态
+        try:
+            yield changed
+        finally:
+            with self._lock:
+                self._listeners.pop(changed, None)
+
+    def _publish_locked(self, session: TestSession | None):
+        self._progress_seq += 1
+        self._session = session
+        if session is not None:
+            session.progress_seq = self._progress_seq
+        for changed, loop in tuple(self._listeners.items()):
+            try:
+                loop.call_soon_threadsafe(changed.set)
+            except RuntimeError:  # 页面所在的事件循环已关闭，不影响设备执行
+                self._listeners.pop(changed, None)
+
+    def plan_changed(self):
+        """清单改动通知所有空闲页面，正在执行或等待重新保存的结果优先。"""
+        with self._lock:
+            self._sync_finished_locked()
+            if not self._future and not (self._session and self._session.archive_status == 'failed'):
+                self._publish_locked(None)
 
     def start(self, sn: str, notify: bool = False, *, revision=None) -> TestSession:
         with self._lock:
@@ -49,7 +84,7 @@ class TestControlService:
                 f"[{started_at}] {message}",
                 "=" * 72,
             ])
-            self._session = preview
+            self._publish_locked(preview)
             self._notify = notify
             self._future = self._executor.submit(self._run, sn, notify, preview.session_id, plan)
             return self._session
@@ -62,7 +97,7 @@ class TestControlService:
             if self._session.archive_status == 'failed':
                 updated = deepcopy(self._session)
                 self.runner.save_report(updated, self._notify)
-                self._session = updated
+                self._publish_locked(updated)
             elif self._session.archive_status != 'saved':
                 raise RuntimeError('这轮测试还没有可保存的结果。')
             return self._session
@@ -84,33 +119,35 @@ class TestControlService:
         with self._lock:
             self._sync_finished_locked()
             if self._session is None:
-                return self.runner.create_preview_session("")
+                preview = self.runner.create_preview_session("")
+                preview.progress_seq = self._progress_seq
+                return preview
             return self._session
 
     def _run(self, sn: str, notify: bool, session_id: str, plan) -> TestSession:
         def update_progress(session: TestSession):
             with self._lock:
-                self._session = session
+                self._publish_locked(session)
 
         self.runner.on_progress = update_progress
         try:
             session = self.runner.run_once(sn, notify=notify, session_id=session_id, plan=plan)
+        except Exception as exc:
+            with self._lock:
+                failed = deepcopy(self._session)
+                failed.status = 'failed'
+                failed.logs.append(f'程序遇到错误，这轮测试没能做完。请把错误信息发给维护人员：{exc}')
+                self._publish_locked(failed)
+                logger.exception('这轮测试意外中止。')
+                return failed
         finally:
             self.runner.on_progress = None
         with self._lock:
-            self._session = session
+            if self._session is not session:
+                self._publish_locked(session)
         return session
 
     def _sync_finished_locked(self) -> None:
-        if not self._future or not self._future.done():
-            return
-        try:
-            self._session = self._future.result()
-        except Exception as exc:
-            if self._session:
-                self._session.status = "failed"
-                self._session.logs.append(
-                    f"[{datetime.now().strftime('%H:%M:%S')}] 程序遇到错误，这轮测试没能做完。请把这条错误信息发给维护人员：{exc}"
-                )
-        finally:
+        # 正常和异常结束都由 _run 发布，不能等某个页面轮询才更新结果。
+        if self._future and self._future.done():
             self._future = None

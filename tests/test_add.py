@@ -1,7 +1,7 @@
 """xb add 测试：特性增量添加（树差分 + git 三方合并）。
 
 覆盖：
-- 新项目（有清单）添加 logs：新文件落地、main.py/App.vue 缝合成功
+- 新项目（有清单）添加 logs：新文件落地、后端和前端路由缝合成功
 - 幂等：重复添加报"已启用"
 - 用户改动保留：业务代码与特性增量共存
 - merge3 合并/冲突语义（冲突保留 diff3 三段标记）
@@ -100,10 +100,10 @@ def test_add_logs_new_files_and_stitch(tmp_path):
     assert "app.include_router(logs_router" in main_py
     assert "attach_log_sink()" in main_py
 
-    # App.vue 出现日志页与导航
-    app_vue = (project / "frontend/src/App.vue").read_text(encoding="utf-8")
-    assert "import LogViewer from './components/LogViewer.vue'" in app_vue
-    assert "{ id: 'logs', label: '日志'" in app_vue
+    # 日志页按路由加载，侧边栏也从路由表生成。
+    routes = (project / 'frontend/src/router/index.js').read_text(encoding='utf-8')
+    assert "import('../components/LogViewer.vue')" in routes
+    assert "path: '/logs'" in routes and "label: '日志'" in routes
 
     # 清单更新
     manifest = load_manifest(project)

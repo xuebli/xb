@@ -1,27 +1,9 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { storeToRefs } from 'pinia'
+import { useAppStore } from '../stores/app'
 
-const isDark = ref(false)
-
-const applyTheme = (dark) => {
-  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light')
-  localStorage.setItem('theme', dark ? 'dark' : 'light')
-}
-
-const toggle = () => {
-  isDark.value = !isDark.value
-  applyTheme(isDark.value)
-}
-
-onMounted(() => {
-  const saved = localStorage.getItem('theme')
-  if (saved) {
-    isDark.value = saved === 'dark'
-  } else {
-    isDark.value = window.matchMedia('(prefers-color-scheme: dark)').matches
-  }
-  applyTheme(isDark.value)
-})
+const app = useAppStore()
+const { isDark } = storeToRefs(app)
 </script>
 
 <template>
@@ -29,7 +11,7 @@ onMounted(() => {
     class="icon-button theme-toggle"
     :title="isDark ? '切换到亮色模式' : '切换到暗色模式'"
     :aria-label="isDark ? '切换到亮色模式' : '切换到暗色模式'"
-    @click="toggle"
+    @click="app.toggleTheme"
   >
     <svg v-if="isDark" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <circle cx="12" cy="12" r="5"/>

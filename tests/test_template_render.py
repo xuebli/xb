@@ -93,7 +93,9 @@ def test_icon_generates_png_and_ico(tmp_path):
 def test_frontend_and_launcher_regressions(tmp_path):
     target = _render(tmp_path, False, True)
     app_vue = (target / "frontend" / "src" / "App.vue").read_text(encoding="utf-8")
-    assert "currentPage.value = 'settingsView'" in app_vue
+    assert 'RouterView' in app_vue and 'RouterLink' in app_vue
+    home = (target / 'frontend/src/components/DashboardHome.vue').read_text(encoding='utf-8')
+    assert "router.push({ name: 'settingsView' })" in home
 
     badge = (target / "frontend" / "src" / "components" / "GitVersionBadge.vue").read_text(
         encoding="utf-8"
@@ -354,6 +356,10 @@ def test_render_project_matrix(tmp_path, enable_terminal, enable_update, enable_
         "electron/resources/systemd/demo-server@.service",
         "docs/服务器部署说明.md",
         "frontend/src/App.vue",
+        "frontend/src/router/index.js",
+        "frontend/src/stores/app.js",
+        "frontend/src/services/websocket.js",
+        "backend/api/ws.py",
         "electron/main.js",
         "configs/global_config.yaml",
         "configs/secrets.yaml.example",
@@ -438,8 +444,10 @@ def test_network_defaults_lan_ready(tmp_path, monkeypatch, with_auth):
     assert "open: `http://${getLocalIP()}:${VITE_DEV_PORT}`" in vite
 
     terminal = (target / "backend" / "api" / "terminal" / "routes.py").read_text(encoding="utf-8")
-    assert 'is_local_origin(websocket.headers.get("origin"))' in terminal
-    assert "code=1008" in terminal
+    ws = (target / 'backend/api/ws.py').read_text(encoding='utf-8')
+    assert 'socket_session(websocket)' in terminal
+    assert ws.index('is_local_origin(websocket.headers') < ws.index('await websocket.accept()')
+    assert "code=1008" in ws
 
     manager = SimpleNamespace(get_config_value=lambda key, default: default)
     monkeypatch.setitem(sys.modules, "managers", SimpleNamespace(path_manager=manager))
@@ -450,7 +458,7 @@ def test_network_defaults_lan_ready(tmp_path, monkeypatch, with_auth):
     assert api["is_local_origin"]("http://192.168.1.42:5173")
     assert not api["is_local_origin"]("http://192.168.1.42:9999")
     if with_auth:
-        assert terminal.index("feishu_auth.get_user") < terminal.index("await websocket.accept()")
+        assert ws.index("feishu_auth.get_user") < ws.index("await websocket.accept()")
 
 
 def test_terminal_ssh_mode(tmp_path):
@@ -558,9 +566,9 @@ def test_logs_assets(tmp_path):
     # 日志功能零新增依赖：fastapi/loguru 本来就在 pyproject 里
     assert "loguru" in (target / "pyproject.toml").read_text(encoding="utf-8")
 
-    app_vue = (target / "frontend" / "src" / "App.vue").read_text(encoding="utf-8")
-    assert "LogViewer" in app_vue
-    assert "{ id: 'logs', label: '日志'" in app_vue
+    routes = (target / 'frontend/src/router/index.js').read_text(encoding='utf-8')
+    assert "import('../components/LogViewer.vue')" in routes
+    assert "path: '/logs'" in routes
 
     # 前端不引入新 npm 依赖（SSE 用原生 EventSource）
     frontend_pkg = json.loads((target / "frontend" / "package.json").read_text(encoding="utf-8"))
@@ -665,8 +673,9 @@ def test_settings_assets(tmp_path):
     assert not (target / "frontend" / "src" / "components" / "FileManager.vue").exists()
     app_vue = (target / "frontend" / "src" / "App.vue").read_text(encoding="utf-8")
     assert "FileManager" not in app_vue
-    assert "{ id: 'settingsView', label: '设置'" in app_vue
-    assert "{ id: 'settings'," not in app_vue
+    routes = (target / 'frontend/src/router/index.js').read_text(encoding='utf-8')
+    assert routes.count("path: '/settings'") == 1
+    assert 'SettingsView.vue' in routes
 
     # 密钥 key 自动渲染为密码框（等长圆点掩码）；不再有手动新建密钥的卡片
     settings_vue = (target / "frontend" / "src" / "components" / "SettingsView.vue").read_text(
@@ -1039,24 +1048,23 @@ def test_csv_test_assets(tmp_path):
     ).exists()
     dash = (target / "frontend" / "src" / "views" / "DashboardView.vue").read_text(encoding="utf-8")
     assert "openViewer" in dash and "sandbox=" in dash  # 记录行内报告/日志直看
-    app_vue = (target / "frontend" / "src" / "App.vue").read_text(encoding="utf-8")
-    assert "{ id: 'dashboard', label: '看板'" in app_vue
+    routes = (target / 'frontend/src/router/index.js').read_text(encoding='utf-8')
+    assert "path: '/dashboard'" in routes
 
     # csv-test 项目无首页：看板即首页（导航置顶、默认页），DashboardHome 不生成
     assert not (target / "frontend" / "src" / "components" / "DashboardHome.vue").exists()
-    assert "'home'" not in app_vue
-    assert "const currentPage = ref('dashboard')" in app_vue
-    assert app_vue.index("'dashboard'") < app_vue.index("'csvTest'")  # 看板导航在产测之前
+    assert 'DashboardHome' not in routes
+    assert routes.index("'/dashboard'") < routes.index("'/test'")
+    assert 'FactoryTestView.vue' in routes and '产测' in routes
 
     # 非 csv-test 项目保持原样：首页在、无看板
     plain = _render(tmp_path / "plain", False, False)
     assert (plain / "frontend" / "src" / "components" / "DashboardHome.vue").exists()
     assert not (plain / "frontend/src/components/dashboard").exists()
     assert not (plain / "frontend/src/composables/useTrendWindow.js").exists()
-    plain_app = (plain / "frontend" / "src" / "App.vue").read_text(encoding="utf-8")
-    assert "'home'" in plain_app and "'dashboard'" not in plain_app
-    app_vue = (target / "frontend" / "src" / "App.vue").read_text(encoding="utf-8")
-    assert "FactoryTestView" in app_vue and "产测" in app_vue
+    plain_routes = (plain / 'frontend/src/router/index.js').read_text(encoding='utf-8')
+    assert 'DashboardHome' in plain_routes and 'DashboardView' not in plain_routes
+    assert not (plain / 'frontend/src/stores/factoryTest.js').exists()
     api_js = (target / "frontend" / "src" / "services" / "factoryTestApi.js").read_text(
         encoding="utf-8"
     )
@@ -1108,16 +1116,16 @@ def test_csv_test_assets(tmp_path):
             assert timer_target in declared, f"{vue.name} 未声明的 interval: {timer_target}"
 
 
-def test_factory_polling_is_serial_and_cancelable(tmp_path):
+def test_factory_uses_live_store_with_cancelable_http_fallback(tmp_path):
     target = _render(tmp_path, False, False, enable_csv_test=True)
     view = (target / "frontend" / "src" / "views" / "FactoryTestView.vue").read_text(
         encoding="utf-8"
     )
     assert "setInterval" not in view
-    assert "new AbortController()" in view
-    assert "generation !== pollGeneration" in view
-    assert "setTimeout(() => poll(generation), 500)" in view
-    assert "unmounted = true" in view
+    assert 'factory.observe()' in view and 'factory.disconnect()' in view
+    store = (target / 'frontend/src/stores/factoryTest.js').read_text(encoding='utf-8')
+    assert '/api/factory-test/progress' in store and 'getCurrentSession' in store
+    assert 'websockets==' in (target / 'pyproject.toml').read_text(encoding='utf-8')
 
     api = (target / "frontend" / "src" / "services" / "factoryTestApi.js").read_text(
         encoding="utf-8"

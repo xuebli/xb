@@ -1,0 +1,20 @@
+import { defineStore } from 'pinia'
+import { ref, watch } from 'vue'
+
+// 跨页面显示偏好。只在本机保存主题，不保存凭证。
+export const useAppStore = defineStore('app', () => {
+  const theme = localStorage.getItem('theme')
+  const isDark = ref(theme ? theme === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches)
+
+  watch(isDark, dark => {
+    const value = dark ? 'dark' : 'light'
+    document.documentElement.dataset.theme = value
+    localStorage.setItem('theme', value)
+  }, { immediate: true })
+
+  function toggleTheme() {
+    isDark.value = !isDark.value
+  }
+
+  return { isDark, toggleTheme }
+})

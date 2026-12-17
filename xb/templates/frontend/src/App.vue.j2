@@ -1,28 +1,14 @@
 <script setup>
-import { ref[% if enable_feishu_notify or enable_feishu_bitable or enable_feishu_auth %], computed[% endif %][% if enable_feishu_auth %], onMounted[% endif %] } from 'vue'
+import { ref[% if enable_feishu_auth %], onMounted[% endif %] } from 'vue'
+import { RouterLink, RouterView } from 'vue-router'
+import { pages } from './router'
 [% if enable_feishu_auth %]
 import { useAuth } from './composables/useAuth'
-[% endif %]
-[% if not enable_csv_test %]
-import DashboardHome from './components/DashboardHome.vue'
-[% endif %]
-[% if enable_terminal %]
-import TerminalPanel from './components/TerminalPanel.vue'
 [% endif %]
 import RefreshButton from './components/RefreshButton.vue'
 import ThemeToggle from './components/ThemeToggle.vue'
 import GitVersionBadge from './components/GitVersionBadge.vue'
-import SettingsView from './components/SettingsView.vue'
-[% if enable_logs %]
-import LogViewer from './components/LogViewer.vue'
-[% endif %]
-[% if enable_csv_test %]
-import FactoryTestView from './views/FactoryTestView.vue'
-import DashboardView from './views/DashboardView.vue'
-[% endif %]
 
-// csv-test 项目没有首页：看板即首页
-const currentPage = ref([% if enable_csv_test %]'dashboard'[% else %]'home'[% endif %])
 const showIconFallback = ref(false)
 const displayName = [[ display_name | js_string ]]
 [% if enable_feishu_notify or enable_feishu_bitable %]
@@ -97,29 +83,8 @@ const toggleUserCard = async () => {
 onMounted(() => { loadAuth().then(startPoll) })
 [% endif %]
 
-const navItems = [
-[% if enable_csv_test %]
-  // 产测项目：看板即首页（置顶），无独立首页
-  { id: 'dashboard', label: '看板', icon: '📈' },
-  { id: 'csvTest', label: '产测', icon: '🧪' },
-[% else %]
-  { id: 'home', label: '首页', icon: '🏠' },
-[% endif %]
-[% if enable_logs %]
-  { id: 'logs', label: '日志', icon: '📜' },
-[% endif %]
-[% if enable_terminal %]
-  { id: 'terminal', label: '终端', icon: '💻' },
-[% endif %]
-  { id: 'settingsView', label: '设置', icon: '⚙' },
-]
-
 const handleRefresh = () => {
   window.location.reload()
-}
-
-const openSettings = () => {
-  currentPage.value = 'settingsView'
 }
 </script>
 
@@ -227,35 +192,31 @@ const openSettings = () => {
     </header>
 
     <main class="workspace">
-      <nav class="side-nav">
-        <button
-          v-for="item in navItems"
-          :key="item.id"
+      <nav class="side-nav" aria-label="主导航">
+        <RouterLink
+          v-for="item in pages"
+          :key="item.name"
+          :to="{ name: item.name }"
           class="nav-item"
-          :class="{ active: currentPage === item.id }"
-          @click="currentPage = item.id"
-          :title="item.label"
+          exact-active-class="active"
+          :title="item.meta.label"
         >
-          <span class="nav-icon">{{ item.icon }}</span>
-          <span class="nav-label">{{ item.label }}</span>
-        </button>
+          <span class="nav-icon" aria-hidden="true">{{ item.meta.icon }}</span>
+          <span class="nav-label">{{ item.meta.label }}</span>
+        </RouterLink>
       </nav>
       <div
         class="page-content"
-        :class="currentPage === '[% if not enable_csv_test %]home[% endif %]' ? 'page-content--centered' : 'page-content--stretch'"
+        :class="$route.meta.centered ? 'page-content--centered' : 'page-content--stretch'"
       >
-[% if enable_csv_test %]
-        <DashboardView v-if="currentPage === 'dashboard'" />
-        <FactoryTestView v-else-if="currentPage === 'csvTest'" />
-[% else %]
-        <DashboardHome v-if="currentPage === 'home'" @open-settings="openSettings" />
-[% endif %]
-[% if enable_logs %]
-        <LogViewer v-else-if="currentPage === 'logs'" />
-[% endif %]
-        <SettingsView v-else-if="currentPage === 'settingsView'" />
 [% if enable_terminal %]
-        <TerminalPanel v-show="currentPage === 'terminal'" />
+        <RouterView v-slot="{ Component }">
+          <KeepAlive include="TerminalPanel">
+            <component :is="Component" />
+          </KeepAlive>
+        </RouterView>
+[% else %]
+        <RouterView />
 [% endif %]
       </div>
     </main>

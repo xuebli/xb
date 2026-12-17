@@ -1,0 +1,104 @@
+import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+import { createSocket } from '../services/websocket'
+import { factoryTestApi } from '../services/factoryTestApi'
+
+export const useFactoryTestStore = defineStore('factoryTest', () => {
+  const session = ref(null)
+  const connection = ref('closed')
+  const problem = ref('')
+  const isActive = computed(() => ['running', 'paused', 'stopping'].includes(session.value?.status))
+  const isFinished = computed(() => ['passed', 'failed', 'stopped'].includes(session.value?.status))
+  const saveFailed = computed(() => session.value?.archive_status === 'failed')
+  let socket = null
+  let pollTimer, controller
+  let generation = 0
+
+  // 控制按钮的 HTTP 回包可能晚于设备推送；不允许旧进度盖住新结果。
+  function apply(current, initial = false) {
+    if (!initial && current.progress_seq < session.value?.progress_seq) return
+    session.value = current
+    problem.value = ''
+  }
+
+  function cancelPoll() {
+    generation++
+    clearTimeout(pollTimer)
+    controller?.abort()
+    controller = null
+  }
+
+  // 只有实时连接不可用时才定时查询。请求串行，重新连接和离开页面都会取消旧请求。
+  async function poll(ticket) {
+    if (ticket !== generation) return
+    const request = new AbortController()
+    controller = request
+    const timeout = setTimeout(() => request.abort(), 8000)
+    try {
+      const current = await factoryTestApi.getCurrentSession({ signal: request.signal })
+      if (ticket !== generation) return
+      apply(current)
+      connection.value = 'polling'
+    } catch (error) {
+      if (ticket !== generation) return
+      problem.value = error.status === 400 ? error.message : '暂时读不到测试进度，正在重连。'
+    } finally {
+      clearTimeout(timeout)
+      if (controller === request) controller = null
+    }
+    if (ticket === generation) pollTimer = setTimeout(() => poll(ticket), isActive.value ? 1000 : 5000)
+  }
+
+  function observe() {
+    if (socket) return
+    const client = createSocket('/api/factory-test/progress', { heartbeatMs: 15000 })
+    socket = client
+    let first = true
+    connection.value = 'connecting'
+    pollTimer = setTimeout(() => poll(generation), 1500)
+    client.on('open', () => { first = true })
+    client.on('message', data => {
+      let message
+      try {
+        message = JSON.parse(data)
+      } catch {
+        return
+      }
+      if (message?.type === 'error') {
+        cancelPoll()
+        connection.value = 'connected'
+        problem.value = message.detail
+        return
+      }
+      if (message?.type !== 'session' || !message.session) return
+      cancelPoll()
+      apply(message.session, first)
+      first = false
+      connection.value = 'connected'
+    })
+    client.on('close', code => {
+      if (code === 4401 || code === 4403) {
+        cancelPoll()
+        problem.value = '登录已失效，请刷新页面后重新登录。'
+        connection.value = 'closed'
+        session.value = null
+      } else if (connection.value !== 'polling') {
+        cancelPoll()
+        connection.value = 'reconnecting'
+        void poll(generation)
+      }
+    })
+    client.connect()
+  }
+
+  function disconnect() {
+    cancelPoll()
+    socket?.close()
+    socket = null
+    connection.value = 'closed'
+    session.value = null
+    problem.value = ''
+  }
+
+  return { session, connection, problem, isActive, isFinished, saveFailed, observe, disconnect, apply }
+})

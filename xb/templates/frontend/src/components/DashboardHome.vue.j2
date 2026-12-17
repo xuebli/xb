@@ -1,10 +1,13 @@
 <script setup>
-const emit = defineEmits(['open-settings'])
+import { useRouter } from 'vue-router'
+
+const router = useRouter()
 const displayName = [[ display_name | js_string ]]
 
 const stackItems = [
   { name: 'FastAPI', detail: '后端 API 服务与静态资源入口' },
   { name: 'Vue 3 + Vite', detail: '前端界面与开发热更新' },
+  { name: 'Vue Router + Pinia', detail: '页面导航与跨页状态共享' },
   { name: 'Electron', detail: '桌面窗口、打包和本机集成' },
   { name: 'uv', detail: 'Python 依赖与虚拟环境管理' }
 ]
@@ -21,7 +24,7 @@ const stackItems = [
         已包含后端服务、前端界面、配置文件、开发脚本和打包流程。
       </p>
       <div class="intro-actions">
-        <button class="primary-action" @click="emit('open-settings')">前往配置中心</button>
+        <button class="primary-action" @click="router.push({ name: 'settingsView' })">前往配置中心</button>
       </div>
     </div>
 

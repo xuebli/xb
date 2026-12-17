@@ -92,13 +92,13 @@ command_registry.register("read_voltage", _read_voltage)
 
 ## 三、执行与报告
 
-- 「开始测试」后引擎在后台线程按 CSV 行顺序执行，前端 500ms 轮询进度；
+- 打开 `/test` 时，页面通过 `/api/factory-test/progress` 订阅进度。「开始测试」后引擎在后台按清单顺序执行，多个窗口能看到同一轮的最新结果。切走页面不会停止设备测试，回来时重新获取最新进度。
+- 如果看到「定时更新」，表示实时连接暂时不可用，页面会自动重连，并通过 `/api/factory-test/current-session` 查询结果。恢复实时更新后停止定时查询。开始、停止、人工确认仍由 HTTP 接口处理，重连不会重复执行。
 - 每轮结果单独保存在 `datas/reports/<SN>_<时间戳>/`，新编号带微秒和随机后缀。同一秒复测也会保留两份，旧报告仍能查看：
   - `<会话ID>.html` — HTML 报告（通过、未通过、已停止三种结果；未测完不会盖失败章）
   - `<会话ID>.log` — 完整执行日志
   - `result.json` — 看板统计和查询用的原始 SN、测试方式、结果及明细。目录名会去掉不适合做文件名的符号，查看 SN 请以报告内容为准。
 - 如果提示「报告保存失败」，请保持主机程序运行，检查磁盘空间和写入权限，点「重新保存」。结果暂存在内存中；保存完成后才能开下一轮。重新保存沿用原始读数和编号，不会重新执行设备指令。勾选的飞书通知在保存成功后发送。
-- 串口等长耗时指令执行中，前端轮询会实时显示 running 状态。
 - 产测结果栏和 HTML 报告保留原有换行，并将用中文分号 `；` 分隔的字段分行显示。短结果直接显示，超过 **4 行**（包括列宽产生的自动折行）可点「展开完整结果」或「收起结果」。独立打开 HTML 也可展开，打印时显示全文。
 - 执行日志、全屏日志和归档 `.log` 始终保留全文，长记录按字段换行。在看板打开旧报告时使用同样的预览方式，保留原归档文件。
 
@@ -146,7 +146,8 @@ command_registry.register("read_voltage", _read_voltage)
 | `backend/services/factory_test/report.py` | HTML 报告 + 日志归档 |
 | `backend/services/factory_test/test_data.py` | 历史会话列表/详情 |
 | `backend/services/factory_test/test_control.py` | 后台线程托管 + 暂停/继续/停止 |
-| `backend/api/factory_test/routes.py` | REST 接口（/api/factory-test/*） |
+| `backend/api/factory_test/routes.py` | HTTP 操作和只读 WebSocket 进度推送（/api/factory-test/*） |
+| `frontend/src/stores/factoryTest.js` | Pinia 管理测试进度、连接状态、重连期间的查询和旧消息过滤 |
 | `frontend/src/views/FactoryTestView.vue` | 产测主页 |
 | `frontend/src/components/factory_test/` | 编辑器/分组表/日志/人工确认/历史报告 |
 | `configs/test_plan.csv` | 测试项定义（模板附 demo 行） |

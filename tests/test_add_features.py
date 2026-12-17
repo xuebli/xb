@@ -12,6 +12,7 @@ import pytest
 from tests.test_add import _add, _git, _make_project
 from xb.utils.feature_adder import (
     FEATURE_REGISTRY,
+    AddError,
     _poll_status,
     run_add,
     verify_startup,
@@ -95,6 +96,16 @@ def test_csv_test_deletes_untouched_dashboard_home(tmp_path):
     assert "frontend/src/components/DashboardHome.vue" in result.deleted
     assert not (project / "frontend/src/components/DashboardHome.vue").exists()
     assert (project / "backend/services/factory_test/runner.py").exists()
+
+
+def test_adding_a_page_on_old_template_points_to_sync_before_writing(tmp_path):
+    project = _make_project(tmp_path)
+    (project / 'frontend/src/router/index.js').unlink()
+    _git(project, 'add', '.')
+    _git(project, 'commit', '-q', '-m', 'old app shell')
+    with pytest.raises(AddError, match='xb sync'):
+        _add(project, 'logs')
+    assert not (project / 'backend/api/logs.py').exists()
 
 
 def test_csv_test_skips_user_modified_dashboard_home(tmp_path):

@@ -1,4 +1,5 @@
 """验证生成项目在真实归档目录上的统计、导出与增量读取。"""
+import asyncio
 import csv
 import importlib
 import io
@@ -375,4 +376,39 @@ def test_retry_archive_after_partial_write_preserves_measurement(history):
         control.start('SN02')
         assert control._future.result(5).archive_status == 'saved'
     finally:
+        control._executor.shutdown()
+
+
+def test_progress_watchers_receive_latest_state_and_disconnect(history):
+    runner = _runner_with_two_items()
+    control = importlib.import_module('services.factory_test.test_control').TestControlService(runner)
+    block = Event()
+    runner.registry.register('read', lambda **_: block.wait(4) and 'OK')
+
+    async def check():
+        with control.watch_progress() as first, control.watch_progress() as other:
+            assert first.is_set() and other.is_set()
+            first.clear()
+            other.clear()
+            preview = control.start('UNIT')
+            await asyncio.wait_for(asyncio.gather(first.wait(), other.wait()), 2)
+            assert control.get_current().status == 'running'
+            first.clear()
+            block.set()
+            final = await asyncio.wrap_future(control._future)
+            await asyncio.wait_for(first.wait(), 2)
+            assert final.progress_seq > preview.progress_seq and final.status == 'passed'
+        assert not control._listeners
+        with control.watch_progress() as reconnected:
+            assert reconnected.is_set() and control.get_current().session_id == final.session_id
+            reconnected.clear()
+            control.plan_changed()
+            await asyncio.wait_for(reconnected.wait(), 2)
+            assert control.get_current().status == 'ready'
+        assert not control._listeners
+
+    try:
+        asyncio.run(check())
+    finally:
+        block.set()
         control._executor.shutdown()

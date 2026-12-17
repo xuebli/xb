@@ -1,0 +1,36 @@
+"""WebSocket 入口：页面来源、登录和会话注销。HTTP 中间件不会处理 WebSocket。"""
+from contextlib import asynccontextmanager
+
+from fastapi import WebSocket, WebSocketDisconnect
+
+from api import is_local_origin
+[% if enable_feishu_auth %]
+from services.auth import COOKIE_NAME, feishu_auth
+[% endif %]
+
+
+@asynccontextmanager
+async def socket_session(websocket: WebSocket):
+    if not is_local_origin(websocket.headers.get('origin')):
+        await websocket.close(code=1008, reason='请从本应用页面连接')
+        yield False
+        return
+[% if enable_feishu_auth %]
+    token = websocket.cookies.get(COOKIE_NAME, '')
+    if feishu_auth.required and not feishu_auth.get_user(token):
+        await websocket.close(code=4401, reason='请先登录')
+        yield False
+        return
+[% endif %]
+    await websocket.accept()
+[% if enable_feishu_auth %]
+    feishu_auth.register_ws(token, websocket)
+[% endif %]
+    try:
+        yield True
+    except WebSocketDisconnect:
+        pass
+[% if enable_feishu_auth %]
+    finally:
+        feishu_auth.unregister_ws(token, websocket)
+[% endif %]

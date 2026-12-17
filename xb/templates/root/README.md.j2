@@ -1,6 +1,6 @@
 # [[ display_name ]]
 
-基于 **UV + FastAPI + Vue3 + Electron** 的跨平台桌面应用。
+基于 **uv + FastAPI + Vue 3 + Vue Router + Pinia + Electron** 的跨平台桌面应用。
 
 ## 特性
 
@@ -143,6 +143,50 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
 ---
+
+## 页面导航和实时通信
+
+侧栏和地址栏共用 `frontend/src/router/index.js` 的 `pages`。新增页面时，在这里填写路径、名称、侧栏文案和 `component: () => import(...)` 即可。刷新和浏览器前进、后退都能回到对应页面。
+
+| 页面 | 地址 |
+|---|---|
+[% if enable_csv_test %]
+| 看板（默认） | `/dashboard` |
+| 产测 | `/test` |
+[% else %]
+| 首页 | `/` |
+[% endif %]
+[% if enable_logs %]
+| 日志 | `/logs` |
+[% endif %]
+[% if enable_terminal %]
+| 终端 | `/terminal` |
+[% endif %]
+| 设置 | `/settings` |
+
+跨页面状态放在 `frontend/src/stores/`，使用 Pinia。页面临时输入仍用组件里的 `ref`。取出共享状态时用 `storeToRefs(store)`，调用操作时用 `store.方法名()`。
+
+前端连接服务用 `frontend/src/services/websocket.js` 的 `createSocket`，后端用 `backend/api/ws.py` 的 `socket_session` 检查来源和登录状态。下面以自建的 `/api/device/events` 为例，需要先在后端注册对应的 WebSocket 路由：
+
+```js
+import { onMounted, onBeforeUnmount } from 'vue'
+import { createSocket } from '../services/websocket'
+
+const device = createSocket('/api/device/events')
+const unsubscribe = device.on('message', data => console.log('收到设备消息：', data))
+onMounted(() => device.connect())
+onBeforeUnmount(() => {
+  unsubscribe()
+  device.close()
+})
+```
+
+- `.on()` 支持 `status`、`open`、`message` 和 `close`，返回取消订阅的函数。连接失败会逐步延长重试间隔，最多 15 秒。手动关闭时停止重连。
+- `.send()` 发原始数据，`.sendJson()` 发 JSON；未连接时返回 `false`，不会在重连时补发。需要等待回复时用 `await device.requestJson({ type: 'read' })`，服务端要在回复中原样返回 `requestId`，默认超时 10 秒。
+- 服务端支持文本 `ping` / `pong` 时可指定 `{ heartbeatMs: 15000 }`。需要跨页面保持的连接由 Pinia store 持有，退出登录时关闭。
+[% if enable_terminal %]
+- 打开「终端」才加载终端模块。切换到其他页面不会关闭会话；断线后点「重连」，SSH 需要重新输入密码。
+[% endif %]
 
 ## 三种启动方式
 

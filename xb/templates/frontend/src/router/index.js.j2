@@ -1,0 +1,37 @@
+import { createRouter, createWebHistory } from 'vue-router'
+
+// 路由和侧栏共用这一份清单。第一项是默认页面，只有进入页面时才下载对应组件。
+export const pages = [
+[% if enable_csv_test %]
+  { path: '/dashboard', name: 'dashboard', meta: { label: '看板', icon: '📈' },
+    component: () => import('../views/DashboardView.vue') },
+  { path: '/test', name: 'csvTest', meta: { label: '产测', icon: '🧪' },
+    component: () => import('../views/FactoryTestView.vue') },
+[% else %]
+  { path: '/', name: 'home', meta: { label: '首页', icon: '🏠', centered: true },
+    component: () => import('../components/DashboardHome.vue') },
+[% endif %]
+[% if enable_logs %]
+  { path: '/logs', name: 'logs', meta: { label: '日志', icon: '📜' },
+    component: () => import('../components/LogViewer.vue') },
+[% endif %]
+[% if enable_terminal %]
+  { path: '/terminal', name: 'terminal', meta: { label: '终端', icon: '💻' },
+    component: () => import('../components/TerminalPanel.vue') },
+[% endif %]
+  { path: '/settings', name: 'settingsView', meta: { label: '设置', icon: '⚙' },
+    component: () => import('../components/SettingsView.vue') },
+]
+
+export const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    ...pages,
+    { path: '/:pathMatch(.*)*', redirect: { name: pages[0].name } },
+  ],
+})
+
+const appTitle = document.title
+router.afterEach((to, from, failure) => {
+  if (!failure) document.title = `${to.meta.label} · ${appTitle}`
+})

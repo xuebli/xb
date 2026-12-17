@@ -47,6 +47,7 @@ class TestSummary(BaseModel):
 
 class TestSession(BaseModel):
     session_id: str
+    progress_seq: int = 0  # 同一服务进程中递增，用于识别迟到的进度快照
     revision: str = ""
     mode: str = 'full'  # full=完整测试，standalone=只测勾选项
     plan_total: int = 0  # 清单中启用的全部项目数

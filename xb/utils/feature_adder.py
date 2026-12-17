@@ -742,6 +742,14 @@ def run_add(
 
     _check_preflight(project_dir, force)
 
+    # add 只合并特性本身的差异，不会给老项目补上通用的前端入口和依赖。
+    if feature_name in {"logs", "csv-test", "terminal", "feishu-auth"} and not (
+        project_dir / "frontend/src/router/index.js"
+    ).is_file():
+        raise AddError(
+            f"项目还缺少新版页面路由。请先运行 xb sync 升级模板，再运行 xb add {feature_name}。"
+        )
+
     result = AddResult(feature=feature_name, dry_run=dry_run)
     with tempfile.TemporaryDirectory(prefix="xb-add-") as tmp:
         work = Path(tmp)

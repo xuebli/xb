@@ -1,8 +1,10 @@
 """工厂测试 API：测试计划、执行控制、CSV 管理、历史报告。"""
+import asyncio
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, WebSocket
 
+from api.ws import socket_session
 from managers import get_logger
 from schemas.factory_test import ManualAction, SessionAction, TestCsvSaveRequest, TestRunRequest
 from services.factory_test import (
@@ -50,7 +52,9 @@ async def get_test_csv():
 async def save_test_csv(req: TestCsvSaveRequest):
     """保存测试项 CSV（写前自动备份 .csv.bak）。"""
     try:
-        return definition.save_csv_rows(req.rows, revision=req.revision)
+        saved = definition.save_csv_rows(req.rows, revision=req.revision)
+        test_control_service.plan_changed()
+        return saved
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
@@ -62,7 +66,7 @@ async def save_test_csv(req: TestCsvSaveRequest):
 
 @router.post("/run")
 async def run_test(req: TestRunRequest):
-    """开始一轮测试（后台线程执行，轮询 /current-session 获取进度）。"""
+    """开始一轮测试。通过 /progress 订阅进度，/current-session 提供查询。"""
     try:
         return test_control_service.start(req.sn, notify=req.notify, revision=req.revision)
     except ValueError as e:
@@ -78,9 +82,41 @@ async def run_test(req: TestRunRequest):
 async def get_current_session():
     try:
         return test_control_service.get_current()
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"读取当前测试状态失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"读取当前测试状态失败: {str(e)}")
+
+
+@router.websocket('/progress')
+async def progress(websocket: WebSocket):
+    """只读进度流。心跳以外的消息不执行任何操作，测试控制仍由 HTTP 校验。"""
+    async with socket_session(websocket) as connected:
+        if not connected:
+            return
+        with test_control_service.watch_progress() as changed:
+            incoming = asyncio.create_task(websocket.receive_text())
+            update = asyncio.create_task(changed.wait())
+            try:
+                while True:
+                    ready, _ = await asyncio.wait((incoming, update), return_when=asyncio.FIRST_COMPLETED)
+                    if incoming in ready:
+                        if incoming.result() == 'ping':
+                            await websocket.send_text('pong')
+                        incoming = asyncio.create_task(websocket.receive_text())
+                    if update in ready:
+                        changed.clear()
+                        try:
+                            session = await asyncio.to_thread(test_control_service.get_current)
+                            await websocket.send_json({'type': 'session', 'session': session.model_dump(mode='json')})
+                        except ValueError as exc:
+                            await websocket.send_json({'type': 'error', 'detail': str(exc)})
+                        update = asyncio.create_task(changed.wait())
+            finally:
+                incoming.cancel()
+                update.cancel()
+                await asyncio.gather(incoming, update, return_exceptions=True)
 
 
 @router.post('/retry-report')
@@ -239,7 +275,9 @@ def delete_test_data(payload: dict):
 async def update_item_standalone(item_id: str, standalone: bool, revision: str):
     """更新测试项的单独测试状态。"""
     try:
-        return definition.update_item_standalone(item_id, standalone, revision=revision)
+        saved = definition.update_item_standalone(item_id, standalone, revision=revision)
+        test_control_service.plan_changed()
+        return saved
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:

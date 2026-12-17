@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onMounted, ref } from 'vue'
 import TerminalView from './TerminalView.vue'
 import {
   sessions,
@@ -10,9 +10,10 @@ import {
 } from '../composables/useTerminalSessions'
 
 const viewRefs = ref({})
+let disposed = false
 
 // 本机页面默认直连本地终端；远端设备只能用 SSH 模式（用户名/IP/密码）连目标机器
-const isLocal = ref(true)
+const isLocal = ref(false)
 const showSshForm = ref(false)
 const sshHost = ref('')
 const sshUsername = ref('')
@@ -30,13 +31,28 @@ function select(id) {
   activeId.value = id
 }
 
+function reconnect() {
+  const session = activeSession.value
+  if (session.mode === 'local') return reconnectSession(session.id)
+  sshHost.value = session.host
+  sshUsername.value = session.username
+  sshPassword.value = ''
+  showSshForm.value = true
+}
+
 function connectSsh() {
   if (!sshHost.value.trim() || !sshUsername.value.trim()) return
-  createSession('ssh', {
+  const ssh = {
     host: sshHost.value.trim(),
     username: sshUsername.value.trim(),
     password: sshPassword.value,
-  })
+  }
+  const previous = activeSession.value
+  if (previous?.mode === 'ssh' && !previous.ws && previous.host === ssh.host && previous.username === ssh.username) {
+    reconnectSession(previous.id, ssh.password)
+  } else {
+    createSession('ssh', ssh)
+  }
   sshPassword.value = ''
   showSshForm.value = false
 }
@@ -44,11 +60,12 @@ function connectSsh() {
 onMounted(async () => {
   try {
     const r = await fetch(`${import.meta.env.VITE_API_BASE || ''}/api/terminal/mode`)
-    const d = r.ok ? await r.json() : {}
-    isLocal.value = d.local !== false
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    isLocal.value = (await r.json()).local === true
   } catch {
-    isLocal.value = true
+    isLocal.value = false
   }
+  if (disposed) return
   // 远端设备不自动建本地终端（后端也会 4403 拒绝），直接显示 SSH 表单
   if (!isLocal.value) {
     showSshForm.value = true
@@ -57,6 +74,13 @@ onMounted(async () => {
   if (sessions.value.length === 0) {
     createSession()
   }
+})
+
+onActivated(() => viewRefs.value[activeId.value]?.refit())
+onBeforeUnmount(() => {
+  // 切页只停用 KeepAlive；真正卸载（退出登录等）时销毁会话和缓冲。
+  disposed = true
+  for (const session of [...sessions.value]) closeSession(session.id)
 })
 </script>
 
@@ -82,9 +106,9 @@ onMounted(async () => {
       <div class="toolbar-right">
         <span class="status-indicator" :class="activeSession?.status">{{ statusText }}</span>
         <button
-          v-if="activeSession && activeSession.status !== 'connected'"
+          v-if="activeSession && !activeSession.ws"
           class="tool-btn connect-btn"
-          @click="reconnectSession(activeSession.id)"
+          @click="reconnect"
         >
           重连
         </button>

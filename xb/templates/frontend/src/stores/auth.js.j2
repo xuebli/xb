@@ -1,0 +1,58 @@
+import { defineStore } from 'pinia'
+import { router } from '../router'
+
+const BASE = import.meta.env.VITE_API_BASE || ''
+const RETURN_PAGE = 'xb-login-page'
+
+export const useAuthStore = defineStore('auth', {
+  state: () => ({
+    user: null,
+    loaded: false,
+    loadFailed: false,
+    required: false,
+    feishuEnabled: false,
+    canSetup: false,
+    kicked: false,
+  }),
+  actions: {
+    async load() {
+      this.loadFailed = false
+      try {
+        const response = await fetch(`${BASE}/api/auth/me`)
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const data = await response.json()
+        if (typeof data.required !== 'boolean' || typeof data.logged_in !== 'boolean') {
+          throw new Error('登录状态响应无效')
+        }
+        // 飞书回调返回站点根路径。只恢复当前标签页里已注册的页面名。
+        if (!this.loaded && data.logged_in) {
+          const name = sessionStorage.getItem(RETURN_PAGE)
+          sessionStorage.removeItem(RETURN_PAGE)
+          if (name && router.hasRoute(name)) await router.replace({ name })
+        }
+        const user = data.logged_in ? data.user : null
+        if (this.user && !user) this.kicked = true
+        if (user) this.kicked = false
+        this.$patch({
+          required: data.required, feishuEnabled: !!data.feishu_enabled,
+          canSetup: !!data.can_setup, user, loaded: true,
+        })
+      } catch {
+        // 首次失败留在入口重试；临时断网保留上次确认的会话。
+        if (!this.loaded) this.loadFailed = true
+      }
+    },
+    login() {
+      sessionStorage.setItem(RETURN_PAGE, router.currentRoute.value.name)
+      window.location.href = `${BASE}/api/auth/feishu/login`
+    },
+    async logout() {
+      try {
+        await fetch(`${BASE}/api/auth/logout`, { method: 'POST' })
+      } finally {
+        this.$reset()
+        window.location.reload()
+      }
+    },
+  },
+})

@@ -42,6 +42,8 @@
 │   ├── vite.config.js  # 构建期注入 __APP_VERSION__ + __GIT_COMMITS__
 │   └── src/
 │       ├── App.vue     # 只做应用壳/布局编排，不写业务大逻辑
+│       ├── router/     # Vue Router 路由及侧栏清单
+│       ├── stores/     # Pinia 共享状态
 │       ├── components/ # 可复用组件；按业务域拆子目录
 │       ├── views/      # 页面级组件；复杂页面必须拆到这里
 │       ├── composables/# useXxx 组合式逻辑/API 调用封装
@@ -77,7 +79,9 @@
 | 改 DEB/NSIS 打包内容 | `electron/package.json` 的 `build.extraResources` | server / dist / configs / scripts |
 | 改安装/卸载副作用 | `electron/resources/postinst.py` / `postrm.py` / `uninstaller.nsh` | Linux DEB 使用 Python 钩子；Windows NSIS 卸载复选项在 `uninstaller.nsh` |
 | 改 Electron 窗口尺寸/菜单 | `electron/main.js` | `BrowserWindow` 构造参数 |
-| 加前端页面 | `frontend/src/views/<Feature>View.vue` | 页面级组件只做页面编排，复杂逻辑拆 composables/services |
+| 加前端页面 | `frontend/src/views/<Feature>View.vue` + `frontend/src/router/index.js` | 在 `pages` 注册懒加载路由和 `meta.label`、`meta.icon`，第一项为默认页，侧栏自动生成 |
+| 跨页状态 | `frontend/src/stores/<feature>.js` | Pinia 管跨页状态；页面临时输入保留在组件内，密码不要放到 store 或持久化 |
+| 实时通信 | `frontend/src/services/websocket.js` + `backend/api/ws.py` | 客户端 `createSocket`，服务端 `async with socket_session(websocket) as connected`，只有 `connected` 为真才处理数据。不要重放设备命令；原始终端流禁用自动重连和文本心跳 |
 | 加前端组件 | `frontend/src/components/<feature>/<ComponentName>.vue` | 可复用组件按业务域建目录；组件名 PascalCase |
 | 加前端 API 调用 | `frontend/src/services/<feature>Api.js` 或 `composables/use<Feature>.js` | 不要在组件里散落大量 fetch |
 | 改前端注入版本/git日志 | `frontend/vite.config.js` 的 `define` | `__APP_VERSION__` 读 `electron/package.json` |
@@ -334,7 +338,7 @@ class FeishuBitableManager:
 - **`electron/package.json` 是版本号 single source of truth**：`pyproject.toml` 的 version 跟着它走，**不是反过来**。
 - **DEB 用户感知安装**：`postinst` 通过 `$SUDO_USER` / `$PKEXEC_UID` 反查真实用户，把配置初始化到 *该用户* 的 `~/.config/`，而非 root。
 - **`LoggerManager` 是类级单次初始化**：`_initialized` 类变量；多次 `get_logger(name)` 只换 `bind(module=name)`，不会重复 `logger.add`。
-- **路由顺序敏感**：`backend/main.py` 里 `serve_frontend`（`/{full_path:path}`）必须放在所有 `/api/*` 之后，否则会吃掉所有 API。
+- **路由顺序敏感**：`backend/main.py` 的 `serve_frontend` 处理 Vue Router 的直接访问和刷新，保持在所有 API 路由之后，并排除 `/api` 前缀。
 - **commit 解析层级靠缩进**：`GitVersionBadge.vue` 用 `leadingSpaces / 2` 算 level，渲染缩进列表。
 
 ---
@@ -401,12 +405,14 @@ class FeishuBitableManager:
 
 | 文件 | 处置 |
 |---|---|
+[% if not enable_csv_test %]
 | `frontend/src/components/DashboardHome.vue` | 默认首页/控制台，可按业务替换 |
-| `frontend/src/App.vue` 的 `<DashboardHome />` import & 使用 | 替换首页时同步修改 |
+[% endif %]
+| `frontend/src/router/index.js` | 替换首页时同步修改 `pages` 的第一项 |
 | `frontend/src/components/RefreshButton.vue` | 视需要保留 |
 | `frontend/src/components/GitVersionBadge.vue` | 视需要保留（与 vite 的 `__GIT_COMMITS__` 配合） |
 | `frontend/src/components/SettingsView.vue` | 设置页：应用配置表单（yaml 驱动，行尾 `#` 注释即显示名；secrets key 渲染为密码框） |
-清理时**同步**修改 `App.vue` 的 `<script>` 和 `<template>`，避免遗留无效 import。
+清理时同步检查路由表和 `App.vue`，避免遗留无效 import。
 
 ## D. 启动 / 停止 / 状态:用 `dev.py`
 

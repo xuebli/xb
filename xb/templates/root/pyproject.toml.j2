@@ -6,8 +6,8 @@ requires-python = ">=3.10"
 dependencies = [
     "fastapi==0.136.0",
     "uvicorn==0.44.0",
-[% if enable_terminal %]
     "websockets==16.1.1",
+[% if enable_terminal %]
     "paramiko==5.1.0",
 [% endif %]
     "loguru==0.7.3",

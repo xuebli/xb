@@ -113,6 +113,7 @@ class TemplateEngine:
             "backend/api/config.py.j2", backend_dir / "api" / "config.py", context
         )
         self._render_template("backend/api/ports.py.j2", backend_dir / "api" / "ports.py", context)
+        self._render_template("backend/api/ws.py.j2", backend_dir / "api" / "ws.py", context)
 
         if context["enable_terminal"]:
             terminal_dir = backend_dir / "api" / "terminal"
@@ -333,6 +334,9 @@ class TemplateEngine:
         self._render_template("frontend/src/main.js.j2", src_dir / "main.js", context)
         self._render_template("frontend/src/App.vue.j2", src_dir / "App.vue", context)
         self._render_template("frontend/src/style.css.j2", src_dir / "style.css", context)
+        for module in ("router/index.js", "stores/app.js", "services/websocket.js"):
+            (src_dir / module).parent.mkdir(exist_ok=True)
+            self._render_template(f"frontend/src/{module}.j2", src_dir / module, context)
 
         # csv-test 项目没有首页（看板即首页），DashboardHome 不生成
         if not context["enable_csv_test"]:
@@ -405,6 +409,9 @@ class TemplateEngine:
             )
         if context["enable_feishu_auth"]:
             self._render_template(
+                "frontend/src/stores/auth.js.j2", src_dir / "stores/auth.js", context
+            )
+            self._render_template(
                 "frontend/src/composables/useAuth.js.j2",
                 composables_dir / "useAuth.js",
                 context,
@@ -416,7 +423,9 @@ class TemplateEngine:
             views_dir = src_dir / "views"
             views_dir.mkdir(exist_ok=True)
             services_dir = src_dir / "services"
-            services_dir.mkdir(exist_ok=True)
+            self._render_template(
+                "frontend/src/stores/factoryTest.js.j2", src_dir / "stores/factoryTest.js", context
+            )
             self._render_template(
                 "frontend/src/services/factoryTestApi.js.j2",
                 services_dir / "factoryTestApi.js",

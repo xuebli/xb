@@ -1,0 +1,152 @@
+/** 通用长连接。按需订阅，断线时不缓存或重发业务指令。 */
+export function socketUrl(path, base = import.meta.env?.VITE_API_BASE || '') {
+  const address = /^wss?:\/\//i.test(path) ? path : `${base.replace(/\/$/, '')}/${path.replace(/^\//, '')}`
+  const url = new URL(address, window.location.origin)
+  if (url.protocol === 'http:') url.protocol = 'ws:'
+  if (url.protocol === 'https:') url.protocol = 'wss:'
+  return url.href
+}
+
+export function createSocket(path, { reconnect = true, timeoutMs = 10000, heartbeatMs = 0, base } = {}) {
+  const url = socketUrl(path, base)
+  const listeners = new Map()
+  const pending = new Map()
+  let sequence = 0
+  let ws = null
+  let status = 'closed'
+  let attempt = 0
+  let retryTimer, timeoutTimer, heartbeatTimer
+
+  function on(event, callback) {
+    if (!listeners.has(event)) listeners.set(event, new Set())
+    const group = listeners.get(event)
+    group.add(callback)
+    return () => group.delete(callback)
+  }
+
+  function emit(event, value) {
+    listeners.get(event)?.forEach(callback => callback(value))
+  }
+
+  function change(next) {
+    if (status === next) return
+    status = next
+    emit('status', status)
+  }
+
+  function clearTimers() {
+    clearTimeout(retryTimer)
+    clearTimeout(timeoutTimer)
+    clearTimeout(heartbeatTimer)
+    for (const request of pending.values()) {
+      clearTimeout(request.timer)
+      request.reject(new Error('连接已断开，没有收到操作结果。'))
+    }
+    pending.clear()
+  }
+
+  function disconnected(code) {
+    clearTimers()
+    ws = null
+    if (reconnect && ![1000, 1008, 4401, 4403].includes(code)) {
+      const delay = Math.min(1000 * 2 ** attempt++, 15000)
+      retryTimer = setTimeout(connect, delay)
+      change('reconnecting')
+    } else {
+      change('closed')
+    }
+    emit('close', code)
+  }
+
+  function send(data) {
+    if (ws?.readyState !== WebSocket.OPEN) return false
+    ws.send(data)
+    return true
+  }
+
+  // 仅用于约定了 requestId 的 JSON 服务。超时和断线只提示调用方，不自动补发。
+  function requestJson(payload, waitMs = timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const requestId = ++sequence
+      if (!send(JSON.stringify({ ...payload, requestId }))) {
+        reject(new Error('尚未连接，请稍后再试。'))
+        return
+      }
+      const timer = setTimeout(() => {
+        pending.delete(requestId)
+        reject(new Error('等待回复超时，请确认操作结果。'))
+      }, waitMs)
+      pending.set(requestId, { resolve, reject, timer })
+    })
+  }
+
+  function connect() {
+    if (ws) return
+    clearTimers()
+    change(attempt ? 'reconnecting' : 'connecting')
+    try {
+      ws = new WebSocket(url)
+    } catch {
+      disconnected(1006)
+      return
+    }
+    const current = ws
+    const expire = () => {
+      if (current !== ws) return
+      disconnected(4000)
+      current.close()
+    }
+    function schedulePing() {
+      if (!heartbeatMs) return
+      heartbeatTimer = setTimeout(() => {
+        if (current !== ws) return
+        send('ping')
+        timeoutTimer = setTimeout(expire, timeoutMs)
+      }, heartbeatMs)
+    }
+    timeoutTimer = setTimeout(expire, timeoutMs)
+    current.onopen = () => {
+      if (current !== ws) return
+      clearTimeout(timeoutTimer)
+      attempt = 0
+      schedulePing()
+      change('connected')
+      emit('open')
+    }
+    current.onmessage = ({ data }) => {
+      if (current !== ws) return
+      if (heartbeatMs && data === 'pong') {
+        clearTimeout(timeoutTimer)
+        clearTimeout(heartbeatTimer)
+        schedulePing()
+        return
+      }
+      if (pending.size && typeof data === 'string') {
+        let reply
+        try { reply = JSON.parse(data) } catch { /* 普通文本仍交给订阅者 */ }
+        const request = pending.get(reply?.requestId)
+        if (request) {
+          clearTimeout(request.timer)
+          pending.delete(reply.requestId)
+          request.resolve(reply)
+          return
+        }
+      }
+      emit('message', data)
+    }
+    current.onclose = ({ code }) => {
+      if (current === ws) disconnected(code)
+    }
+  }
+
+  function close() {
+    clearTimers()
+    const current = ws
+    ws = null // 迟到的回调不能触发重连，也不能覆盖新连接的状态。
+    attempt = 0
+    current?.close(1000)
+    change('closed')
+  }
+
+  return { on, connect, close, send, requestJson, sendJson: value => send(JSON.stringify(value)), get status() { return status } }
+}
