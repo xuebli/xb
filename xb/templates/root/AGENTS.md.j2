@@ -90,6 +90,8 @@
 | 加被 bump 的文件 | `version/scripts/version_manager.py` | 仿 `update_pyproject_version` |
 ## CODE MAP
 
+项目助手：`backend/api/assistant.py`、`backend/services/assistant/` 和 `frontend/src/components/ProjectAssistant.vue`。只读问答，仅限主机使用。不能复用冲突裁决的自动授权参数。安装包只带文档与后端逻辑摘要，更新业务时请同步维护文档和函数说明。
+
 | 符号 | 位置 | 角色 |
 |------|------|------|
 | `path_manager` | `backend/managers/path_manager.py` 文件底部 | 单例，全局唯一入口；`is_packaged` 决定开发/生产分支 |

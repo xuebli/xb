@@ -1232,8 +1232,8 @@ def test_csv_test_assets_absent_by_default(tmp_path):
     assert "factory_test" not in main_py
     app_vue = (target / "frontend" / "src" / "App.vue").read_text(encoding="utf-8")
     assert "FactoryTestView" not in app_vue
-    # services/__init__.py 仅在 update/csv_test 任一启用时生成
-    assert not (target / "backend" / "services").exists()
+    # 未启用产测时也有项目问答服务。
+    assert (target / 'backend/services/assistant/runtime.py').is_file()
 
 
 def test_feishu_notify_template(tmp_path):

@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { defineAsyncComponent, ref, onMounted, onBeforeUnmount } from 'vue'
 import { RouterLink, RouterView } from 'vue-router'
 import { pages } from './router'
 import UiIcon from './components/UiIcon.vue'
@@ -13,6 +13,13 @@ import ThemeToggle from './components/ThemeToggle.vue'
 import GitVersionBadge from './components/GitVersionBadge.vue'
 
 const app = useAppStore()
+const ProjectAssistant = defineAsyncComponent(() => import('./components/ProjectAssistant.vue'))
+const assistantLoaded = ref(false)
+const assistantOpen = ref(false)
+function openAssistant() {
+  assistantLoaded.value = true
+  assistantOpen.value = true
+}
 const canExpand = document.fullscreenEnabled
 const expanded = ref(false)
 const syncFullscreen = () => { expanded.value = Boolean(document.fullscreenElement) }
@@ -146,6 +153,9 @@ const handleRefresh = () => {
         <GitVersionBadge />
       </div>
       <div class="toolbar">
+        <button class="icon-button assistant-open" aria-haspopup="dialog" aria-label="项目助手" title="项目助手" @click="openAssistant">
+          <UiIcon name="assistant" :size="22" />
+        </button>
 [% if enable_feishu_notify or enable_feishu_bitable %]
         <button class="icon-button" aria-label="飞书通道自测" title="飞书通道自测" @click="notifyOpen = !notifyOpen"><UiIcon name="bell" /></button>
 [% endif %]
@@ -192,6 +202,7 @@ const handleRefresh = () => {
 [% endif %]
     </header>
 
+    <ProjectAssistant v-if="assistantLoaded" :open="assistantOpen" @close="assistantOpen = false" />
     <nav class="side-nav" aria-label="主导航">
         <RouterLink
           v-for="item in pages"

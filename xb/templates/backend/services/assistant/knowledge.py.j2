@@ -1,0 +1,211 @@
+"""开发版检索当前文件；安装版只能读取构建时生成的文档和 AST 摘要。"""
+import ast
+import json
+import math
+import os
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+DOCS = {'.md', '.markdown', '.mdx', '.rst', '.txt'}
+EXCLUDE = {'node_modules', 'build', 'dist', 'venv', 'env', '__pycache__', 'configs', 'datas',
+           'logs', 'reports', 'secrets', 'credentials', 'vendor', 'site-packages'}
+SNAPSHOT = 'project-guide.json'
+MAX_FILE = 2 * 1024 * 1024
+SECRET = re.compile(
+    r'''(?ix)(?:api[_-]?key|token|secret|password|passwd|private[_-]?key|密钥|密码|authorization)'''
+    r'''["']?\s*[:=]\s*\S|\b(?:sk-|ghp_|github_pat_|xox[bpa]-|obf1:)[\w-]{6,}|'''
+    r'''\bBearer\s+\S+|https?://[^/\s]+:[^/\s]+@|/bot/v2/hook/''')
+
+
+def scrub(text: str) -> str:
+    text = re.sub(r'-----BEGIN [^\n]*PRIVATE KEY-----.*?(?:-----END [^\n]*PRIVATE KEY-----|\Z)',
+                  lambda m: '[已隐藏私钥]' + '\n' * m[0].count('\n'), text, flags=re.S)
+    return '\n'.join('[已隐藏敏感信息]' if SECRET.search(line) else line for line in text.splitlines())
+
+
+def _paths(root):
+    for parent, dirs, files in os.walk(root, followlinks=False):
+        base = Path(parent)
+        dirs[:] = sorted(name for name in dirs if not name.startswith('.') and name.lower() not in EXCLUDE
+                         and not (base / name).is_symlink() and (base / name).resolve() == base / name)
+        for name in sorted(files):
+            path = base / name
+            rel = path.relative_to(root)
+            if name.startswith('.') or re.search(r'(?i)(?:^|[._-])(secrets?|credentials?|passwords?|tokens?|private)(?:[._-]|$)', name):
+                continue
+            if path.suffix.lower() in DOCS or (rel.parts[0] == 'backend' and path.suffix == '.py'):
+                if not path.is_symlink() and path.is_file() and path.resolve() == path:
+                    yield path
+
+
+def _name(node):
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        owner = _name(node.value)
+        return f'{owner}.{node.attr}' if owner else node.attr
+    return ''
+
+
+def _branches(node):
+    """只描述简单判断的结果，不序列化表达式、实参或常量。"""
+    for step in node.body:
+        if not isinstance(step, ast.If):
+            continue
+        test = step.test
+        condition = ''
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not) and _name(test.operand):
+            condition = _name(test.operand) + ' 为空或未启用'
+        elif isinstance(test, ast.Compare) and len(test.ops) == 1:
+            left, right = _name(test.left), _name(test.comparators[0])
+            relation = {ast.Eq: '等于', ast.NotEq: '不等于', ast.In: '在', ast.NotIn: '不在',
+                        ast.Lt: '小于', ast.Gt: '大于'}.get(type(test.ops[0]))
+            if left and right and relation:
+                condition = f'{left} {relation} {right}'
+        elif _name(test):
+            condition = _name(test) + ' 有值或已启用'
+        if condition and isinstance(step.body[-1], ast.Raise):
+            yield f'{condition}时报告错误'
+        elif condition and isinstance(step.body[-1], ast.Return):
+            yield f'{condition}时提前返回'
+
+
+def summarize(text: str) -> str:
+    """只取定义、简短说明、接口路径和调用关系，不执行项目、不复制函数体或参数值。"""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return ''
+    rows = []
+
+    def definitions(scope, prefix=''):
+        for node in scope.body:
+            if not isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            name = prefix + node.name
+            doc = (ast.get_docstring(node) or '').partition('\n')[0][:140]
+            if isinstance(node, ast.ClassDef):
+                rows.append(f'类 {name}：{doc}')
+                definitions(node, name + '.')
+                continue
+            endpoints = []
+            for dec in node.decorator_list:
+                if not isinstance(dec, ast.Call) or not dec.args or not isinstance(dec.args[0], ast.Constant):
+                    continue
+                method = _name(dec.func).split('.')[-1]
+                path = dec.args[0].value
+                if method in {'get', 'post', 'put', 'patch', 'delete', 'websocket'} and isinstance(path, str) and path.startswith('/'):
+                    endpoints.append(f'{method.upper()} {path}')
+            calls = sorted((n for n in ast.walk(node) if isinstance(n, ast.Call)), key=lambda n: n.lineno)
+            names = dict.fromkeys(_name(n.func) for n in calls)
+            steps = [s for s in names if s and s not in {'str','int','float','len','dict','list','bool','isinstance'}]
+            details = [doc, *list(_branches(node))[:5]]
+            if steps:
+                details.append('涉及：' + '、'.join(steps[:12]))
+            rows.append(' '.join([*endpoints, name + '：' + '；'.join(filter(None, details))]))
+
+    definitions(tree)
+    return '\n'.join(rows)
+
+
+def collect(root: Path, *, packaged=False):
+    root = root.resolve()
+    for path in _paths(root):
+        try:
+            with path.open('rb') as source:
+                raw = source.read(MAX_FILE + 1)
+            if len(raw) > MAX_FILE or b'\0' in raw:
+                continue
+            text = raw.decode('utf-8-sig')
+        except (UnicodeError, OSError):
+            continue
+        kind = '文档'
+        if path.suffix == '.py':
+            if packaged:
+                text = summarize(text)
+                kind = '逻辑摘要'
+            else:
+                kind = '后端源码'
+        if text.strip():
+            yield {'path': path.relative_to(root).as_posix(), 'kind': kind, 'text': scrub(text)}
+
+
+def build_snapshot(root: Path, output: Path):
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(list(collect(root, packaged=True)), ensure_ascii=False), encoding='utf-8')
+
+
+def project_files():
+    if getattr(sys, 'frozen', False):
+        snapshot = Path(sys._MEIPASS) / SNAPSHOT
+        return json.loads(snapshot.read_text(encoding='utf-8'))
+    return list(collect(Path(__file__).resolve().parents[3]))
+
+
+def _words(text):
+    terms = set()
+    for word in re.findall(r'[a-z0-9_./-]{2,}|[\u3400-\u9fff]+', text.lower()):
+        if word[0] >= '\u3400':
+            terms.update(word[i:i+2] for i in range(len(word) - 1))
+        else:
+            terms.add(word.strip('./'))
+            terms.update(s for s in re.split(r'[_./-]', word) if len(s) >= 2)
+    return terms - {'', '什么', '怎么', '如何', '这个', '哪个', '请问', '程序', '可以', '一个', '项目', '的文', '文件'}
+
+
+def search(files, question: str, previous: str = '') -> list[dict]:
+    """中英文关键词检索；优先匹配稀有词和文件名，短追问参考上一轮问题。"""
+    terms = _words(question)
+    earlier = _words(previous)
+    identifiers = set(re.findall(r'[a-zA-Z_]\w*', question, re.ASCII))
+    endpoints = set(re.findall(r'/[a-zA-Z0-9_/{.}-]+', question))
+    frequency = Counter()
+    chunks = []
+    for doc in files:
+        lines = doc['text'].splitlines()
+        names = _words(doc['path'])
+        start = 0
+        while start < len(lines):
+            end, length = start, 0
+            while end < len(lines) and length < 1450 and end-start < 42:
+                length += len(lines[end]) + 1
+                end += 1
+            body = '\n'.join(lines[start:end])[:2000]
+            hits = (terms | earlier) & (names | _words(body))
+            frequency.update(hits)
+            chunks.append((doc, start, end, body, names, hits))
+            if end == len(lines):
+                break
+            start = end - 4 if end - start > 8 else end
+
+    def score(chunk):
+        doc, start, _, body, names, hits = chunk
+        points = sum(math.log1p(len(chunks) / frequency[word]) * (2 if word in names else 1)
+                     * (1 if word in terms else .25) for word in hits)
+        if doc['kind'] != '文档':
+            if doc['kind'] == '后端源码':
+                defined = re.findall(r'(?m)^\s*(?:async\s+)?(?:def|class)\s+(\w+)', body)
+            else:
+                defined = re.findall(r'(?m)^(?:[A-Z]+ /\S+ |类 )?(?:\w+\.)?(\w+)：', body)
+            if identifiers.intersection(defined):
+                points += 35
+            if any(endpoint in body or endpoint.removeprefix('/api') in body for endpoint in endpoints if endpoint != '/api'):
+                points += 18
+        if doc['path'] == 'docs/项目助手说明.md' and '助手' not in question:
+            points *= .15  # 不让帮助里的提问示例压过业务资料
+        if doc['path'] in ('README.md', 'backend/main.py') and not start:
+            points += 1
+        return points
+
+    result, counts = [], Counter()
+    for doc, start, end, body, _, hits in sorted(chunks, key=score, reverse=True):
+        path = doc['path']
+        if counts[path] >= 3 or (not hits and (start or path not in ('README.md','backend/main.py'))):
+            continue
+        counts[path] += 1
+        result.append({'path': path, 'kind': doc['kind'], 'start': start+1, 'end': end, 'text': body})
+        if len(result) == 8:
+            break
+    return result

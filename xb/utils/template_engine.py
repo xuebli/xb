@@ -192,21 +192,17 @@ class TemplateEngine:
             context,
         )
 
-        # services/ 包：自动更新、CSV 测试引擎、飞书登录、飞书通知任一启用都需要
-        if (
-            context["enable_update"]
-            or context["enable_csv_test"]
-            or context["enable_feishu_auth"]
-            or context["enable_feishu_notify"]
-            or context["enable_feishu_bitable"]
-        ):
-            services_dir = backend_dir / "services"
-            services_dir.mkdir(exist_ok=True)
+        # 只共享模型目录，不把 xb sync 的写入及自动批准权限带入项目助手。
+        services_dir = backend_dir / "services"
+        assistant_dir = services_dir / "assistant"
+        assistant_dir.mkdir(parents=True, exist_ok=True)
+        self._render_template("backend/services/__init__.py.j2", services_dir / "__init__.py", context)
+        self._render_template("backend/api/assistant.py.j2", backend_dir / "api/assistant.py", context)
+        for module in ("__init__", "installer", "knowledge", "runtime"):
             self._render_template(
-                "backend/services/__init__.py.j2",
-                services_dir / "__init__.py",
-                context,
+                f"backend/services/assistant/{module}.py.j2", assistant_dir / f"{module}.py", context
             )
+        shutil.copyfile(Path(__file__).with_name("ai_catalog.py"), assistant_dir / "catalog.py")
 
         # secret_obfuscator 是标配（secrets.yaml 明文敏感键落盘混淆，防围观）
         self._render_template(
@@ -350,6 +346,7 @@ class TemplateEngine:
             "components/UiIcon.vue", "components/AppMark.vue", "components/AppearancePicker.vue",
             "components/DashboardHome.vue", "components/SignalClock.vue",
             "components/workspace.css", "composables/useWorkspace.js",
+            "components/ProjectAssistant.vue", "composables/useProjectAssistant.js",
         ):
             (src_dir / module).parent.mkdir(exist_ok=True)
             self._render_template(f"frontend/src/{module}.j2", src_dir / module, context)

@@ -1,0 +1,198 @@
+<script setup>
+import { computed, nextTick, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { useProjectAssistant } from '../composables/useProjectAssistant'
+import UiIcon from './UiIcon.vue'
+
+const props = defineProps({ open: Boolean })
+const emit = defineEmits(['close'])
+const route = useRoute()
+const dialog = ref(null)
+const conversation = ref(null)
+const editor = ref(null)
+const search = ref('')
+const selection = ref(null)
+const modelSearch = ref(null)
+const { info, assistant, models, model, free, turns, input, pending, message, error, ready,
+  load, selectAssistant, send, stop } = useProjectAssistant()
+
+const suggestions = computed(() => [
+  `「${route.meta.label}」页面是做什么的？怎么用？`,
+  '这个项目的前端和后端是怎么通信的？',
+  '改了端口以后，为什么要重新启动？',
+])
+const options = computed(() => {
+  const terms = search.value.toLowerCase().trim().split(/\s+/)
+  return models.value.filter(name => terms.every(t => name.toLowerCase().includes(t)))
+})
+
+async function submit() {
+  if (input.value.trim() === '/models' && selection.value) {
+    input.value = ''
+    selection.value.open = true
+    await nextTick()
+    modelSearch.value?.focus()
+    return
+  }
+  send(!assistant.value)
+}
+function onEnter(event) {
+  if (event.isComposing || event.shiftKey) return
+  event.preventDefault()
+  submit()
+}
+function close() {
+  stop()
+  dialog.value?.close()
+  emit('close')
+}
+function clear() {
+  turns.value = []
+  error.value = input.value = ''
+  editor.value?.focus()
+}
+watch(() => props.open, async open => {
+  await nextTick()
+  if (!open || !dialog.value) return
+  dialog.value.showModal()
+  if (!info.value || !assistant.value || (free.value && !model.value)) await load()
+  editor.value?.focus()
+}, { immediate: true })
+watch([pending, () => turns.value.length], async () => {
+  await nextTick()
+  const area = conversation.value
+  if (!area) return
+  if (pending.value || error.value) area.scrollTop = area.scrollHeight
+  else area.querySelector('article:last-of-type')?.scrollIntoView({ block: 'start' })
+})
+</script>
+
+<template>
+  <Teleport to="body">
+    <dialog ref="dialog" aria-labelledby="assistant-title" @cancel.prevent="close" @click.self="close">
+      <div class="assistant">
+        <header>
+          <UiIcon name="assistant" :size="24" />
+          <h2 id="assistant-title">项目助手</h2>
+          <button v-if="turns.length" class="clear" :disabled="!!pending" @click="clear">清空对话</button>
+          <button class="icon-button" aria-label="关闭项目助手" @click="close"><UiIcon name="close" /></button>
+        </header>
+        <div v-if="info" class="context">
+          <span>{{ route.meta.label }} · {{ info.documents }} 份文档，{{ info.modules }} 个后端{{ info.packaged ? '摘要' : '模块' }}</span>
+          <button class="icon-button" :disabled="!!message" aria-label="重新检查助手和模型" title="重新检查助手和模型" @click="load()"><UiIcon name="refresh" :size="16" /></button>
+        </div>
+        <details v-if="assistant" ref="selection" class="selection">
+          <summary>模型 · {{ assistant === 'free' ? '免费版' : assistant }} / {{ model || (free ? '等待获取免费模型' : '助手默认模型') }}</summary>
+          <div class="fields">
+            <select :value="assistant" aria-label="选择助手" :disabled="!!message" @change="search = ''; selectAssistant($event.target.value)">
+              <option v-for="tool in info.assistants" :key="tool.id" :value="tool.id">{{ tool.name }}</option>
+            </select>
+            <input ref="modelSearch" v-model="search" type="search" aria-label="查找模型" placeholder="输入名称查找模型" />
+          </div>
+          <div class="options" role="group" aria-label="选择模型">
+            <button v-if="!free && !search" :disabled="!!message" :aria-pressed="!model" @click="model = ''">助手默认模型</button>
+            <button v-for="id in options" :key="id" :disabled="!!message" :aria-pressed="model === id" @click="model = id; search = ''">{{ id }}</button>
+            <p v-if="!options.length && search">没找到匹配的模型，换个关键词试试。</p>
+          </div>
+        </details>
+        <section ref="conversation" class="conversation" aria-label="问答记录">
+          <template v-if="info && !assistant && !message">
+            <h3>这台电脑上还没有可用的助手</h3>
+            <p>可以安装 OpenCode、Claude Code 或 Codex 后重新检查。</p>
+            <template v-if="info.can_install">
+              <p>也可以下载 OpenCode {{ info.version }} 到当前用户目录。只使用标有免费的在线模型，可能有额度限制。</p>
+              <button class="primary" @click="load(true)">下载 OpenCode，使用免费模型</button>
+            </template>
+          </template>
+          <template v-else-if="assistant && !turns.length && !pending">
+            <h3>想了解这个项目的哪部分？</h3>
+            <p>可以问操作步骤，也可以问一个接口或函数的作用。</p>
+            <div class="suggestions">
+              <button v-for="question in suggestions" :key="question" @click="input = question; editor?.focus()">
+                {{ question }}<UiIcon name="next" :size="15" />
+              </button>
+            </div>
+          </template>
+          <article v-for="(turn, n) in turns" :key="n">
+            <p class="question">{{ turn.question }}</p>
+            <p v-if="turn.error" role="alert">{{ turn.error }} 已为你找出以下本地资料。</p>
+            <div v-if="turn.answer" class="answer">{{ turn.answer }}</div>
+            <details class="sources" :open="!turn.answer">
+              <summary>参考资料 · {{ turn.sources.length }} 段</summary>
+              <details v-for="(source, index) in turn.sources" :key="index">
+                <summary>[{{ index + 1 }}] {{ source.path }}<small>{{ source.kind }} · {{ source.start }}–{{ source.end }} 行</small></summary>
+                <pre>{{ source.text }}</pre>
+              </details>
+            </details>
+          </article>
+          <p v-if="pending" class="question">{{ pending }}</p>
+          <p v-if="message" role="status">{{ message }}</p>
+          <p v-if="error" role="alert">{{ error }}</p>
+          <button v-if="!info && error" class="retry" @click="load()">重新检查</button>
+        </section>
+        <form v-if="info" @submit.prevent="submit">
+          <small v-if="assistant">发送时，问题、最近对话和资料片段可能交给云端模型。{{ free ? '仅使用免费模型。' : '费用按本机账号计算。' }}「仅查资料」不调用模型。</small>
+          <small v-else>也可以直接搜索本地资料，无需安装或联网。</small>
+          <textarea ref="editor" v-model="input" :disabled="!!pending" maxlength="2000" rows="3" aria-label="项目问题"
+                    :placeholder="assistant ? '输入问题，或输入 /models 切换模型' : '输入想查找的内容'" @keydown.enter="onEnter" />
+          <div class="submit">
+            <small>Shift + Enter 换行</small>
+            <button v-if="pending" type="button" class="retry" @click="stop">停止回答</button>
+            <template v-else>
+              <button type="button" class="retry" :disabled="!!message || !input.trim()" @click="send(true)">仅查资料</button>
+              <button v-if="assistant" class="primary" :disabled="!ready || !input.trim()">发送 <UiIcon name="arrow" :size="16" /></button>
+            </template>
+          </div>
+        </form>
+      </div>
+    </dialog>
+  </Teleport>
+</template>
+
+<style scoped>
+dialog {
+  width:min(510px, 100vw); max-width:none; height:100dvh; max-height:none; margin:0 0 0 auto;
+  padding:0; overflow:hidden; border:0; border-left:1px solid var(--border); background:var(--surface);
+  color:var(--text); box-shadow:var(--shadow); font-size:15px; overflow-wrap:anywhere;
+}
+dialog::backdrop { background:rgb(6 15 21 / 32%); }
+.assistant { height:100%; display:flex; flex-direction:column; }
+header,.context,.submit,.fields,.primary,.suggestions button { display:flex; align-items:center; gap:10px; }
+header { padding:14px 18px; color:var(--text-h); border-bottom:1px solid var(--border); }
+h2 { font-size:18px; margin:0 auto 0 0; }
+h3 { margin:10px 0; font-size:19px; color:var(--text-h); }
+.clear,.retry { color:var(--accent); font-size:14px; }
+.context,.submit { justify-content:space-between; }
+.context { padding:4px 18px; color:var(--muted); font-size:13px; }
+.selection { padding:0 20px 14px; border-bottom:1px solid var(--border); max-height:32dvh; overflow:auto; flex-shrink:0; }
+summary { cursor:pointer; color:var(--accent); font-size:14px; padding:5px 0; }
+select,input,textarea { min-width:0; background:var(--bg); border:1px solid var(--border-strong); border-radius:8px; padding:9px; }
+input { flex:1; }
+.options { display:grid; font:13px/1.55 var(--mono); gap:3px; margin-top:8px; }
+.options button { text-align:left; padding:6px; border-radius:5px; overflow-wrap:anywhere; }
+.options button:hover,.options button[aria-pressed=true] { color:var(--accent); background:var(--accent-soft); }
+.conversation { flex:1; min-height:0; overflow:auto; padding:16px 20px; }
+.suggestions { margin-top:26px; border-top:1px solid var(--border); }
+.suggestions button { justify-content:space-between; width:100%; padding:14px 2px; text-align:left; border-bottom:1px solid var(--border); }
+.suggestions button:hover { color:var(--accent); }
+.question { margin:8px 0 16px auto; width:fit-content; max-width:92%; padding:10px 14px; border-radius:12px 12px 2px 12px; background:var(--accent-soft); color:var(--text-h); white-space:pre-wrap; }
+.answer, pre { white-space:pre-wrap; line-height:1.75; }
+.sources { margin:8px 0 20px; }
+.sources details { margin-left:10px; }
+.sources details summary { color:var(--text-h); padding-block:8px; border-top:1px solid var(--border); }
+.sources details small { display:block; padding-left:16px; margin-top:2px; }
+.sources summary:hover { color:var(--accent); text-decoration:underline; }
+summary:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+pre { padding:12px; background:var(--bg); font-family:var(--mono); font-size:13px; }
+[role=alert] { color:var(--danger); }
+form { display:grid; gap:10px; padding:14px 20px max(14px,env(safe-area-inset-bottom)); border-top:1px solid var(--border); }
+small { font-size:12px; color:var(--muted); }
+textarea { resize:vertical; max-height:24dvh; width:100%; font-size:16px; }
+.primary { padding:9px 15px; font-weight:620; color:var(--on-primary); background:var(--primary); border-radius:var(--button-radius); }
+@media(max-height:580px) {
+  .assistant { overflow:auto; }
+  header,.conversation,form { padding-block:6px; }
+  .conversation { min-height:125px; }
+  textarea { max-height:60px; }
+}
+</style>

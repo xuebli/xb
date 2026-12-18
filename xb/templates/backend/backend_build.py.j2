@@ -1,10 +1,9 @@
-[% if enable_csv_test %]
 import os
-[% endif %]
 import sys
 from pathlib import Path
 
 import PyInstaller.__main__
+from services.assistant.knowledge import SNAPSHOT, build_snapshot
 
 # stdout 被重定向为管道/文件时，Windows 上默认按 GBK 编码，✓ 会抛 UnicodeEncodeError。
 for _stream in (sys.stdout, sys.stderr):
@@ -15,6 +14,8 @@ for _stream in (sys.stdout, sys.stderr):
 
 project_root = Path(__file__).parent.parent
 dist_dir = project_root / "dist"
+guide = project_root / 'build' / 'assistant' / SNAPSHOT
+build_snapshot(project_root, guide)
 [% if enable_csv_test %]
 result_view = project_root / "frontend" / "src" / "components" / "factory_test"
 [% endif %]
@@ -31,6 +32,7 @@ PyInstaller.__main__.run(
         f"--distpath={dist_dir}",
         "--workpath=build/backend",
         "--specpath=.",
+        f"--add-data={guide}{os.pathsep}.",
         "--hidden-import=uvicorn.logging",
         "--hidden-import=uvicorn.loops",
         "--hidden-import=uvicorn.loops.auto",

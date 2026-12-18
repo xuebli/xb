@@ -1,0 +1,98 @@
+"""项目问答只对运行程序的电脑开放，沿用应用已有的登录要求。"""
+import asyncio
+import sys
+from typing import Literal
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from api import is_local_client, is_local_origin
+from services.assistant import installer, knowledge, runtime
+
+
+def local_only(request: Request, response: Response):
+    response.headers['Cache-Control'] = 'no-store'
+    peer = request.client.host if request.client else None
+    origin = request.headers.get('origin')
+    try:
+        allowed = (request.headers.get('x-xb-assistant') == 'project'
+                   and request.headers.get('sec-fetch-site') != 'cross-site'
+                   and is_local_client(peer, request.headers.get('x-forwarded-for'))
+                   and is_local_client(request.url.hostname)
+                   and (not origin or (is_local_origin(origin) and is_local_client(urlsplit(origin).hostname))))
+    except ValueError:
+        allowed = False
+    if not allowed:
+        raise HTTPException(403, '请在运行程序的电脑上打开项目助手。其他工位不能使用这台电脑的 AI 账号。')
+
+
+router = APIRouter(dependencies=[Depends(local_only)])
+Assistant = Literal['opencode', 'claude', 'codex', 'free']
+
+
+class Turn(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    question: str = Field(min_length=1, max_length=2000)
+    answer: str = Field(min_length=1, max_length=2000)
+
+
+class Question(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    assistant: Literal['opencode', 'claude', 'codex', 'free', 'search']
+    model: str = Field(default='', max_length=256)
+    question: str = Field(min_length=1, max_length=2000)
+    history: list[Turn] = Field(default_factory=list, max_length=3)
+    page: str = Field(default='', max_length=80)
+
+
+@router.get('/status')
+def status():
+    try:
+        files = knowledge.project_files()
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, '没有读到随包资料，请重新构建后端。') from exc
+    return {
+        'assistants': [{'id': key, 'name': runtime.LABELS[key]} for key in runtime.assistants()],
+        'can_install': bool(installer.package()),
+        'version': installer.VERSION,
+        'packaged': bool(getattr(sys, 'frozen', False)),
+        'documents': sum(doc['kind'] == '文档' for doc in files),
+        'modules': sum(doc['kind'] != '文档' for doc in files),
+    }
+
+
+@router.get('/models')
+def models(assistant: Assistant, refresh: bool = False):
+    try:
+        _, _, names = runtime.inventory(assistant, refresh=refresh)
+        return {'models': names}
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get('/progress')
+def progress():
+    return {'message': installer.progress()}
+
+
+@router.post('/install')
+def install():
+    try:
+        installer.install()
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return {'ok': True}
+
+
+@router.post('/chat')
+async def chat(body: Question, request: Request):
+    if runtime.busy():
+        raise HTTPException(429, '上一条问题还在处理，请等它结束后重试。')
+    try:
+        return await runtime.ask(body.assistant, body.model, body.question,
+                                 [turn.model_dump() for turn in body.history], body.page, request.is_disconnected)
+    except runtime.AssistantError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except (OSError, ValueError, RuntimeError, asyncio.TimeoutError) as exc:
+        raise HTTPException(503, '没能启动项目助手，请检查本机助手能否正常运行。') from exc

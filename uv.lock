@@ -472,7 +472,7 @@ wheels = [
 
 [[package]]
 name = "xb-init"
-version = "3.5.4"
+version = "3.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
