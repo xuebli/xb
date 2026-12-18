@@ -158,6 +158,8 @@
 - **写完配置必须精确 reload**：`path_manager.reload_config(<filename>)` 传具体文件名，**不要** `reload_config()` 全清——配置缓存是按文件名独立的，全清会无端废掉其他文件的缓存（详见 `path_manager.reload_config` docstring）。
 - **Vue 用 `<script setup>` + 组合式 API**，API 调用直接 `fetch`（无 axios），失败统一 `alert + console.error`。组件名 PascalCase，文件名同步。
 - **外观**：`frontend/src/stores/app.js` 管理 `data-ui`（precision、landscape、signal）和 `data-theme`（light、dark），项目初始值在 `frontend/index.html`，本机偏好在「应用设置 → 外观」切换。页面使用 `style.css` 的 `--surface`、`--text-h`、`--muted`、`--border`、`--accent` 等变量，主按钮用 `--primary` 配 `--on-primary`。新增页面要检查三种风格的明暗外观及窄屏；不要通过重新挂载路由切换风格。
+- **页面滚动与导航**：普通页面让内容自然增高，交给 `App.vue` 的 `.workspace` 滚动，切换路径时回到顶部。不要在页面根节点设置 `100vh` 或 `overflow:hidden` 截断内容。终端、实时日志等需要独立滚动的页面使用 `height:100%`，内部列表用 `min-height:0; overflow:auto`。宽表格在表格外单独横向滚动。
+- **扩展页面**：在 `frontend/src/router/index.js` 的 `pages` 中注册，长菜单可用 `meta.short` 提供短名称。业务样式放在 `<style scoped>` 内，顶栏规则限定到 `.topbar > .toolbar`。新增栏目后用长列表检查能否滚到最后一行，并确认小窗口下标题、导航末项和工具栏均可用。
 - **前端新增代码必须模块化**：`App.vue` 只做应用壳、顶栏、全局弹窗挂载和页面编排；页面级内容放 `views/`，可复用 UI 放 `components/<feature>/`，API 调用放 `services/` 或 `composables/`，纯函数放 `utils/`。不要把一个功能的模板、状态、请求、格式化、弹窗、表格全塞进单个 `.vue`。
 - **前端单组件单职责**：一个 `.vue` 组件只负责一个明确视图/控件。组件同时出现多块业务区域、多个弹窗、多个 API 流程或超过约 300 行时，优先拆成子组件和 `useXxx` composable。共享样式优先抽成语义 class 或局部组件，不要复制大段 CSS。
 - **保留中文 UI 文案**：所有 button/title/alert 都用中文，与后端日志一致。

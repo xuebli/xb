@@ -1,6 +1,6 @@
 <script setup>
-import { defineAsyncComponent, ref, onMounted, onBeforeUnmount } from 'vue'
-import { RouterLink, RouterView } from 'vue-router'
+import { defineAsyncComponent, ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import { RouterLink, RouterView, useRoute } from 'vue-router'
 import { pages } from './router'
 import UiIcon from './components/UiIcon.vue'
 import AppMark from './components/AppMark.vue'
@@ -13,6 +13,28 @@ import ThemeToggle from './components/ThemeToggle.vue'
 import GitVersionBadge from './components/GitVersionBadge.vue'
 
 const app = useAppStore()
+const route = useRoute()
+const workspace = ref(null)
+const navigation = ref(null)
+
+function revealActivePage() {
+  navigation.value?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+
+// 登录后才挂载导航。窗口变窄或切换布局时，让当前入口仍然可见。
+watch(navigation, (nav, _, onCleanup) => {
+  if (!nav) return
+  const observer = new ResizeObserver(revealActivePage)
+  observer.observe(nav)
+  onCleanup(() => observer.disconnect())
+})
+
+// 只在切换路径时复位公共工作区。更改筛选条件、切主题都保留当前阅读位置。
+watch(() => route.path, () => {
+  workspace.value?.scrollTo(0, 0)
+  revealActivePage()
+}, { flush: 'post' })
+
 const ProjectAssistant = defineAsyncComponent(() => import('./components/ProjectAssistant.vue'))
 const assistantLoaded = ref(false)
 const assistantOpen = ref(false)
@@ -203,7 +225,7 @@ const handleRefresh = () => {
     </header>
 
     <ProjectAssistant v-if="assistantLoaded" :open="assistantOpen" @close="assistantOpen = false" />
-    <nav class="side-nav" aria-label="主导航">
+    <nav ref="navigation" class="side-nav" aria-label="主导航">
         <RouterLink
           v-for="item in pages"
           :key="item.name"
@@ -216,7 +238,7 @@ const handleRefresh = () => {
           <span class="nav-label">{{ app.ui === 'signal' ? item.meta.short || item.meta.label : item.meta.label }}</span>
         </RouterLink>
     </nav>
-    <main class="workspace" :class="{ 'workspace-home': $route.name === 'home' }">
+    <main ref="workspace" class="workspace" :class="{ 'workspace-home': route.name === 'home' }">
 [% if enable_terminal %]
         <RouterView v-slot="{ Component }">
           <KeepAlive include="TerminalPanel">

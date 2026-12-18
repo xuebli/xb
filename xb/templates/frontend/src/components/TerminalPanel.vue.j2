@@ -150,7 +150,8 @@ onBeforeUnmount(() => {
   --terminal-border: var(--border);
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
+  /* 填满工作区，滚轮只交给终端自己的历史缓冲。 */
+  height: 100%;
   width: 100%;
   min-width: 0;
   min-height: 0;

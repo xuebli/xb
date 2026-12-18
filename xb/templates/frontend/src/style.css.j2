@@ -168,14 +168,15 @@ a { color:var(--accent); text-decoration:none; }
 /* 一个路由出口。切换风格只改变 CSS 布局，不重新挂载工作页或断开终端。 */
 .app-shell {
   display:grid; height:100%; min-height:0; overflow:hidden;
+  /* 应用名有上限，导航使用剩余宽度，栏目再多也不能把工具栏推出窗口。 */
   grid-template: 'mark brand nav tools user' var(--bar) 'work work work work work' minmax(0,1fr)
-    / max-content minmax(0,1fr) max-content minmax(max-content,1fr) max-content;
+    / max-content fit-content(21vw) minmax(0,1fr) max-content max-content;
 }
 .app-shell::before {
   content:''; grid-area:1/1/2/-1; background:var(--surface); border-bottom:1px solid var(--border);
 }
 .topbar { display:contents; }
-.brand-link,.brand-name,.toolbar,.profile-area,.side-nav,.nav-item,.user-chip { display:flex; align-items:center; }
+.brand-link,.brand-name,.topbar > .toolbar,.profile-area,.side-nav,.nav-item,.user-chip { display:flex; align-items:center; }
 .brand-link { grid-area:mark; padding:0 12px 0 min(4.3vw,80px); color:var(--text-h); }
 .brand-mark { width:39px; height:39px; object-fit:contain; }
 .brand-name { grid-area:brand; gap:14px; min-width:0; padding-right:14px; }
@@ -183,11 +184,11 @@ a { color:var(--accent); text-decoration:none; }
   margin:0; font-size:1.4rem; font-weight:800; color:var(--text-h);
   letter-spacing:-.03em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
-.toolbar { grid-area:tools; justify-self:end; gap:5px; margin-inline:10px min(4.3vw,80px); }
-.topbar:has(.profile-area) .toolbar { margin-right:12px; }
+.topbar > .toolbar { grid-area:tools; justify-self:end; gap:5px; margin-inline:10px min(4.3vw,80px); }
+.topbar:has(.profile-area) > .toolbar { margin-right:12px; }
 .profile-area { grid-area:user; align-self:center; padding-left:15px; border-left:1px solid var(--border); margin-right:min(4.3vw,80px); }
-.side-nav { grid-area:nav; justify-content:center; gap:clamp(12px,2.3vw,36px); min-width:0; }
-.nav-item { height:100%; gap:9px; font-size:15px; font-weight:550; white-space:nowrap; color:var(--muted); }
+.side-nav { grid-area:nav; justify-content:safe center; min-width:0; min-height:0; overflow:auto; }
+.nav-item { flex-shrink:0; height:100%; gap:9px; font-size:15px; font-weight:550; white-space:nowrap; color:var(--muted); }
 .nav-item.active { color:var(--text-h); font-weight:700; }
 .nav-item:focus-visible { outline-offset:-2px; }
 .workspace {
@@ -196,17 +197,18 @@ a { color:var(--accent); text-decoration:none; }
   contain:inline-size;
   min-width:0;
   min-height:0;
-  display:flex;
-  overflow:hidden;
+  /* 普通页面自然增高，导航固定；日志、终端等固定高度页面自行管理内部滚动。 */
+  overflow:auto;
   padding:26px var(--gutter);
 }
 .workspace > * { width:min(100%,1540px); min-width:0; margin-inline:auto; }
-.workspace-home { display:block; overflow-y:auto; padding-block:0; }
+.workspace-home { padding-block:0; }
 .workspace-home > * { max-width:1440px; }
 
 /* 三种导航分别是顶部选项、带文字的书页目录和窄工具栏。 */
 @media (min-width:1001px) {
-  [data-ui='precision'] .nav-item { padding:0 4px; }
+  [data-ui='precision'] .side-nav { container: top-nav / inline-size; }
+  [data-ui='precision'] .nav-item { padding-inline:clamp(6px,1.8cqw,20px); }
   [data-ui='precision'] .nav-item:hover { background:none; color:var(--accent); }
   [data-ui='precision'] .nav-item.active { box-shadow:inset 0 -3px var(--primary); }
   [data-ui='precision'] .nav-item.active svg { stroke-width:2; }
@@ -218,7 +220,7 @@ a { color:var(--accent); text-decoration:none; }
   [data-ui='landscape'] .brand-link { padding-left:26px; color:var(--accent); }
   [data-ui='landscape'] .brand-name { flex-direction:column; align-items:flex-start; gap:2px; justify-content:center; }
   [data-ui='landscape'] .brand-name h1 { font-size:20px; max-width:100%; }
-  [data-ui='landscape'] .toolbar { margin:0 16px 20px; justify-self:stretch; justify-content:space-between; gap:0; }
+  [data-ui='landscape'] .topbar > .toolbar { margin:0 16px 20px; justify-self:stretch; justify-content:space-between; gap:0; }
   [data-ui='landscape'] .profile-area { border:0; border-top:1px solid var(--border); margin:0 22px 22px; padding:20px 0 0; }
   [data-ui='landscape'] .side-nav { gap:10px; padding:30px 21px; }
   [data-ui='landscape'] .nav-item { width:100%; gap:15px; padding:0 18px; height:49px; border-radius:12px; }
@@ -235,7 +237,7 @@ a { color:var(--accent); text-decoration:none; }
   [data-ui='signal'] .app-shell::before { grid-area:1/1/-1/2; border-right:1px solid var(--border); border-bottom:0; }
   [data-ui='signal'] .brand-link { padding:0; justify-content:center; color:var(--primary); }
   [data-ui='signal'] .brand-name { padding-left:var(--gutter); border-bottom:1px solid var(--border); }
-  [data-ui='signal'] .toolbar { padding-right:var(--gutter); margin:0; border-bottom:1px solid var(--border); }
+  [data-ui='signal'] .topbar > .toolbar { padding-right:var(--gutter); margin:0; border-bottom:1px solid var(--border); }
   [data-ui='signal'] .profile-area { margin:0 auto 24px; border:none; padding:0; }
   [data-ui='signal'] .user-chip .ui-icon, [data-ui='signal'] .uname { display:none; }
   [data-ui='signal'] .login-btn { font-size:12px; padding:8px; }
@@ -243,17 +245,30 @@ a { color:var(--accent); text-decoration:none; }
   [data-ui='signal'] .side-nav { gap:15px; padding:44px 0; }
   [data-ui='signal'] .nav-item { flex-direction:column; justify-content:center; gap:6px; width:64px; height:69px; border-radius:11px; font-size:13px; }
   [data-ui='signal'] .nav-item svg { width:22px; height:22px; }
-  :is([data-ui='landscape'],[data-ui='signal']) .side-nav { flex-direction:column; justify-content:flex-start; overflow-y:auto; }
-  :is([data-ui='landscape'],[data-ui='signal']) .nav-item { flex-shrink:0; }
+  :is([data-ui='landscape'],[data-ui='signal']) .side-nav { flex-direction:column; justify-content:flex-start; }
+  :is([data-ui='landscape'],[data-ui='signal']) .nav-label { max-width:100%; overflow:hidden; text-overflow:ellipsis; }
   :is([data-ui='landscape'],[data-ui='signal']) .nav-item.active { color:var(--accent); background:var(--accent-soft); }
 }
-/* 产测项目有六个入口，小窗口下给应用名称和操作栏留出空间。 */
+/* 按导航本身的可用空间调整；少量入口保持横排，更多入口改成图标在上、文字在下。 */
+@container top-nav (max-width: 960px) {
+  [data-ui='precision'] .nav-item { gap:6px; padding-inline:8px; font-size:14px; }
+}
+@container top-nav (max-width: 840px) {
+  .side-nav:has(> :nth-child(7)) .nav-item {
+    flex-direction:column; justify-content:center; gap:4px; padding-inline:1.4cqw; font-size:13px;
+  }
+}
+@container top-nav (max-width: 540px) {
+  [data-ui='precision'] .side-nav .nav-item {
+    flex-direction:column; justify-content:center; gap:4px; padding-inline:4px; font-size:13px;
+  }
+}
 @media (min-width:1001px) and (max-width:1200px) {
-  [data-ui='precision'] .side-nav { gap:12px; }
-  [data-ui='precision'] .nav-item { gap:6px; }
   [data-ui='precision'] .brand-link { padding-left:20px; }
+  [data-ui='precision'] .brand-name { flex-direction:column; align-items:flex-start; justify-content:center; gap:3px; }
+  [data-ui='precision'] .brand-name h1 { font-size:18px; max-width:100%; }
   [data-ui='precision'] .profile-area { margin-right:20px; }
-  [data-ui='precision'] .user-chip .uname { max-width:60px; }
+  [data-ui='precision'] .user-chip .uname { display:none; }
 }
 @media (min-width:1001px) and (max-height:760px) {
   [data-ui='signal'] .side-nav { gap:8px; padding-block:12px; }
@@ -267,8 +282,8 @@ a { color:var(--accent); text-decoration:none; }
   .brand-link { padding:0 10px 0 var(--gutter); }
   .brand-mark { width:33px; height:33px; }
   .brand-name h1 { font-size:19px; }
-  .side-nav { background:var(--surface); justify-content:space-evenly; gap:0; border-top:1px solid var(--border); padding-bottom:env(safe-area-inset-bottom); }
-  .nav-item { flex:auto; padding:10px 0; gap:4px; flex-direction:column; font-size:12px; }
+  .side-nav { background:var(--surface); justify-content:flex-start; border-top:1px solid var(--border); padding-bottom:env(safe-area-inset-bottom); }
+  .nav-item { flex:1 0 auto; min-width:52px; padding:10px 6px; gap:4px; flex-direction:column; font-size:12px; }
   .nav-item.active { color:var(--accent); box-shadow:inset 0 3px var(--primary); }
   .workspace:not(.workspace-home) { padding-block:16px; }
 }
@@ -276,10 +291,10 @@ a { color:var(--accent); text-decoration:none; }
   :root[data-ui] { --gutter:15px; }
   .brand-name { gap:4px; flex-direction:column; justify-content:center; align-items:flex-start; padding:0; }
   .brand-name h1 { font-size:17px; line-height:1.2; max-width:100%; }
-  .toolbar,.topbar:has(.profile-area) .toolbar { gap:0; margin-inline:3px 6px; }
+  .topbar > .toolbar,.topbar:has(.profile-area) > .toolbar { gap:0; margin-inline:3px 6px; }
   .profile-area { margin-right:8px; padding-left:5px; }
-  .toolbar .fullscreen, .user-chip .uname, .user-chip .ui-icon { display:none; }
-  .toolbar .icon-button { width:34px; }
+  .topbar > .toolbar .fullscreen, .user-chip .uname, .user-chip .ui-icon { display:none; }
+  .topbar > .toolbar .icon-button { width:34px; }
   .profile-area .login-btn { padding:7px; font-size:12px; }
   .profile-area .avatar { width:30px; height:30px; }
 }
