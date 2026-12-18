@@ -15,8 +15,16 @@ from rich.table import Table
 
 from ..utils.ai_cli import AI_CLIS, invoke_ai_cli
 from ..utils.click_helpers import HELP_CONTEXT, ChineseHelpCommand
-from ..utils.feature_adder import FEATURE_REGISTRY, AddError, auto_commit, run_add
+from ..utils.feature_adder import (
+    FEATURE_REGISTRY,
+    AddError,
+    AddResult,
+    auto_commit,
+    run_add,
+    verify_startup,
+)
 from ..utils.manifest import load_or_infer, render_flags
+from ..utils.network_guard import NETWORK_RULE
 from ..utils.project import find_project_root
 from .models import ai_options, choose_assistant, pick_model, remember
 
@@ -144,8 +152,8 @@ def _maybe_invoke_ai(
     prompt = (
         f"请阅读当前项目根目录下的 {result.brief_path.name}，"
         "严格按照其中的裁决原则完成全部合并冲突裁决与基础设施补齐；"
-        "完成后删除该任务文件，并按其第 5 条同步依赖、"
-        "验证 ./dev.py start 能正常启动。"
+        f"{NETWORK_RULE}"
+        "完成后按任务说明同步依赖并删除任务文件，不要自行启停服务，验证与提交由 xb 处理。"
     )
     console.print(f"[green]→[/green] 正在启动 {display} · {label}\n")
     try:
@@ -153,9 +161,32 @@ def _maybe_invoke_ai(
     except OSError as exc:
         raise click.ClickException(f"没能启动 {display}：{exc}") from exc
     if returncode != 0:
-        raise click.ClickException(f"{display} 退出码 {returncode}，未自动提交，请检查合并结果。")
+        note = result.check_network(project_root) or "未自动提交，请检查合并结果。"
+        raise click.ClickException(f"{display} 退出码 {returncode}。{note}")
     if not remember(command_name, model):
         console.print("[yellow]没能记住上次选择的模型，不影响本次合并。[/yellow]")
+    return True
+
+
+def _finish_merge(
+    project_root: Path,
+    result: AddResult,
+    no_ai: bool,
+    ai: str | None,
+    model: str | None,
+    verify: bool,
+    health_endpoint: str | None = None,
+) -> bool:
+    """普通合并、AI 裁决和 --no-commit 都使用相同的网络检查。"""
+    if not _maybe_invoke_ai(project_root, result, no_ai, ai, model):
+        return False
+    if warning := result.check_network(project_root):
+        raise click.ClickException(warning)
+    if verify and result.brief_path and not result.dry_run:
+        result.verified, result.verify_note = verify_startup(project_root, health_endpoint, console)
+        if not result.verified:
+            raise click.ClickException(f"启动验证失败：{result.verify_note}。改动保留在工作区。")
+        console.print(f"[green]✓[/green] {result.verify_note}")
     return True
 
 
@@ -250,7 +281,7 @@ def add(
     if not result.dry_run and inferred:
         console.print("[green]→[/green] 已补写 .xb.json 项目清单")
 
-    if not _maybe_invoke_ai(project_root, result, no_ai, ai, model):
+    if not _finish_merge(project_root, result, no_ai, ai, model, verify, spec.health_endpoint):
         return
 
     if commit and not result.dry_run:

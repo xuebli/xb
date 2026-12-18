@@ -30,6 +30,7 @@ import yaml
 from .ai_cli import detect_ai_clis
 from .manifest import render_flags, save_manifest
 from .merge3 import LABEL_BASE, LABEL_OURS, LABEL_THEIRS, merge3
+from .network_guard import NETWORK_RULE, network_reference, network_snapshot, network_warning
 from .template_engine import TemplateEngine
 
 
@@ -166,6 +167,12 @@ class AddResult:
     verify_note: str = ""
     synced_from: str | None = None  # sync：升级前 xb 版本
     synced_to: str | None = None  # sync：升级后 xb 版本
+    network_before: dict[str, str] | None = field(default=None, repr=False)
+
+    def check_network(self, project_dir: Path) -> str:
+        if self.network_before is None:
+            return ""
+        return network_warning(self.network_before, project_dir)
 
 
 def _tree_files(root: Path) -> dict[str, Path]:
@@ -410,6 +417,8 @@ def _require_ai_if_needed(conflicts: list[str], missing_infra: list[tuple[str, s
 def _apply_actions(
     project_dir: Path, actions: list[FileAction], work: Path, result: AddResult
 ) -> None:
+    # 取工作区实际值，不能用 HEAD 或 .xb/cache 代替（可能有 --force 或业务定制）。
+    result.network_before = network_snapshot(project_dir)
     theirs_dir = work / "theirs"
     base_dir = work / "base"
 
@@ -493,6 +502,8 @@ def _write_merge_brief(
 """
     if not result.conflicts:
         conflicts_section = ""
+    network = network_reference(result.network_before or {})
+    network_section = f"\n## 合并前的网络设置（请保留）\n\n{network}\n" if network else ""
     infra_section = ""
     if result.missing_infra:
         items = "\n".join(
@@ -531,10 +542,13 @@ def _write_merge_brief(
 2. 把模板增量融入「{LABEL_OURS}」——**用户的业务改动必须全部保留**，
    用户删掉的模板内容不要复活（删除是刻意的）
 3. 依赖条目重复时保留用户版本（如用户的 `websockets>=x` 优先于模板的 `websockets==x`）
-4. 删除全部冲突标记，保证 Python/Vue/JSON/TOML 语法合法
-5. 全部完成后：删除本文件，`uv sync --all-extras` 和
-   `cd frontend && npm install` 同步依赖，`./dev.py start` 验证启动正常
-{conflicts_section}{infra_section}""",
+4. {NETWORK_RULE}
+5. 删除全部冲突标记，保证 Python/Vue/JSON/TOML 语法合法。对照合并前的项目代码检查
+   `backend/main.py`、`frontend/vite.config.js`、`frontend/package.json`、`dev.py` 和 `configs/global_config.yaml`。
+   如无法保留原来的网络设置，请说明原因并停止，不要启动服务。
+6. 确认无误后删除本文件，`uv sync --all-extras` 和 `cd frontend && npm install` 同步依赖。
+   运行中的服务不要重启。是否启动验证、是否提交由 xb 负责。
+{network_section}{conflicts_section}{infra_section}""",
         encoding="utf-8",
     )
     return brief
@@ -705,6 +719,9 @@ def auto_commit(project_dir: Path, result: AddResult, message: str, console) -> 
     if result.verified is False:
         _say(console, "[yellow]⚠[/yellow]  启动验证未通过，跳过自动提交")
         return False
+    if warning := result.check_network(project_dir):
+        _say(console, warning)
+        return False
     if result.brief_path and result.brief_path.exists():
         result.brief_path.unlink()  # AI 干完活忘删的任务文件，代为清理
 
@@ -817,7 +834,7 @@ def run_add(
                 ),
                 console=console,
             )
-        if verify:
+        if verify and not result.check_network(project_dir):
             ok, note = verify_startup(project_dir, spec.health_endpoint, console)
             result.verified, result.verify_note = ok, note
 
@@ -1205,7 +1222,7 @@ def run_sync(
                 npm_dirs=[d for d in ("frontend", "electron") if f"{d}/package.json" in applied],
                 console=console,
             )
-        if verify:
+        if verify and not result.check_network(project_dir):
             ok, note = verify_startup(project_dir, None, console)
             result.verified, result.verify_note = ok, note
 

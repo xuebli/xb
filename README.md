@@ -229,6 +229,7 @@ xb sync --ai codex --model gpt-5.4
 - OpenCode 使用 `opencode models`；Codex 使用 `codex debug models` 或本地缓存；Claude Code 从本机配置和帮助信息读取模型与别名。列表只供选择，实际可用性取决于助手的配置和账号。
 - `xb models` 确认预选或助手成功运行后，xb 会在用户配置目录（Linux 通常为 `~/.config/xb/ai-models.json`）记录助手名和每个助手上次使用的模型 ID。下次选择时优先显示。`xb models` 的输出重定向到文件或管道时只列出匹配的 ID，不改偏好。
 - 无冲突、`--dry-run`、`--no-ai` 和非交互环境不启动 AI。`--no-ai` 不能与 `--ai`、`--model` 同用。实际调用前仍会询问；助手会自动执行命令并修改文件，模型请求由所选助手处理。取消时保留合并任务文件，供后续处理。
+- `xb add` 和 `xb sync` 要求助手保留原项目的网络启动方式，并在合并前后核对常规的 FastAPI/Vite 监听地址、端口、HTTP/HTTPS 和浏览器启动网址。例如项目使用自签 HTTPS，升级时应保留它。如果检测到变化，xb 会列出差异，暂停启动验证和自动提交。请用 `git diff HEAD` 核对后再自行提交。检查基于配置文件，不会执行项目里的自定义脚本来推算地址。
 
 ## 老项目模板升级（`xb sync`）
 

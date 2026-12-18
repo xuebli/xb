@@ -11,7 +11,7 @@ from ..utils.click_helpers import HELP_CONTEXT, ChineseHelpCommand
 from ..utils.feature_adder import AddError, auto_commit, run_sync
 from ..utils.manifest import load_or_infer
 from ..utils.project import find_project_root
-from .add import _files_group, _maybe_invoke_ai
+from .add import _files_group, _finish_merge
 from .models import ai_options
 
 console = Console()
@@ -163,7 +163,7 @@ def sync(
     if not result.dry_run and inferred:
         console.print("[green]→[/green] 已补写 .xb.json 项目清单")
 
-    if not _maybe_invoke_ai(project_root, result, no_ai, ai, model):
+    if not _finish_merge(project_root, result, no_ai, ai, model, verify):
         return
 
     if commit and not result.dry_run:
